@@ -70,10 +70,18 @@ npm run typecheck
 
 ## Before packaging
 
-`npm pack` runs `npm run prepack` to check tracked files and directories for
-case-only collisions in the Git index. For example, tracking both `Docs/a.md`
-and `docs/b.md` reports `Case-only tracked path collision: "Docs" / "docs"`.
-Rename the conflicting paths in Git and rerun the check.
+`npm pack` runs `npm run prepack` to check tracked files and directories in the
+Git index for:
+
+- **Case-only collisions**: for example, tracking both `Docs/a.md` and
+  `docs/b.md` reports `Case-only tracked path collision: "Docs" / "docs"`.
+- **Root-level scratch files**: ad-hoc scripts and stray notes at the repository
+  root (such as `search*.js`, `scratch*.ts`, `tmp*`, `temp*`, `debug*`,
+  `branch_structure.*`, or `*.py` / `*.tmp` / `*.bak` / `*.orig` / `*.swp` /
+  `*.log`) report `Disallowed root-level scratch file: "<file>"`.
+
+Rename or remove the conflicting paths in Git (or move reusable scripts into
+`scripts/` and notes into `docs/`) and rerun the check.
 
 ## Verified package script contract
 
