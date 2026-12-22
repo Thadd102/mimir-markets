@@ -22,8 +22,8 @@ import { poolChallengerPayoutUnits, poolCreatorPayoutUnits } from "../../lib/pay
 import { usdcToUnits } from "../../lib/usdc";
 
 const U = usdcToUnits;
-const PLATFORM = "0x1111111111111111111111111111111111111111";
-const AGENT_OWNER = "0x2222222222222222222222222222222222222222";
+const PLATFORM = "GB7RICBT3KM36Z5VDUFC63BYHTVZXM6IQZMWJ3LRNSM5RM63TRTJARRK";
+const AGENT_OWNER = "CADQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQP5KR";
 const CREATOR = "0x000000000000000000000000000000000000000a";
 
 function policy(overrides: Partial<FeePolicy> = {}): FeePolicy {
@@ -100,6 +100,23 @@ test("a gross payout below principal cannot produce a negative profit", () => {
   assert.equal(split.platformFeeUnits, 0n);
 });
 
+test("empty or invalid snapshot recipients cannot accrue fees", () => {
+  for (const recipient of [
+    "",
+    "0x0000000000000000000000000000000000000000",
+    PLATFORM.toLowerCase(),
+    "G" + "A".repeat(54),
+  ]) {
+    const result = splitFees({
+      principalUnits: U(10),
+      grossPayoutUnits: U(11),
+      snapshot: snapshot({ platformRecipient: recipient }),
+      outcome: "creator_wins",
+    });
+    assert.equal(result.platformFeeUnits, 0n, recipient);
+  }
+});
+
 // ── Refunds are untouched ─────────────────────────────────────────────────────
 
 test("draws, unresolvable outcomes and cancellations are refunded in full", () => {
@@ -127,8 +144,36 @@ test("decisive outcomes are not refund outcomes", () => {
 
 // ── Policy validation and the cap ──────────────────────────────────────────────
 
-test("a sane policy validates", () => {
+test("valid Stellar account and contract recipients validate", () => {
   assert.deepEqual(validateFeePolicy(policy()), { ok: true, errors: [] });
+  assert.equal(validateFeePolicy(policy({ platformRecipient: AGENT_OWNER })).ok, true);
+  assert.equal(
+    validateFeePolicy(policy({
+      agentOwnerFeeBps: 100,
+      agentOwnerRecipient: AGENT_OWNER,
+    })).ok,
+    true,
+  );
+});
+
+test("malformed, lowercase, and EVM fee recipients are rejected", () => {
+  const invalidRecipients = [
+    "0x0000000000000000000000000000000000000000",
+    PLATFORM.toLowerCase(),
+    "G" + "A".repeat(54),
+  ];
+  for (const recipient of invalidRecipients) {
+    const platform = validateFeePolicy(policy({ platformRecipient: recipient }));
+    assert.equal(platform.ok, false, recipient);
+    assert.match(platform.errors.join(" "), /valid Stellar account|valid Stellar.*contract/);
+
+    const owner = validateFeePolicy(policy({
+      agentOwnerFeeBps: 100,
+      agentOwnerRecipient: recipient,
+    }));
+    assert.equal(owner.ok, false, recipient);
+    assert.match(owner.errors.join(" "), /valid Stellar account|valid Stellar.*contract/);
+  }
 });
 
 test("the total fee cap cannot be exceeded", () => {
@@ -151,8 +196,27 @@ test("the cap is on the SUM, so either fee alone may reach it", () => {
 });
 
 test("negative and fractional basis points are refused", () => {
-  assert.equal(validateFeePolicy(policy({ platformFeeBps: -1 })).ok, false);
-  assert.equal(validateFeePolicy(policy({ platformFeeBps: 2.5 })).ok, false);
+  for (const value of [-1, 2.5]) {
+    assert.equal(validateFeePolicy(policy({ platformFeeBps: value })).ok, false);
+    assert.equal(
+      validateFeePolicy(policy({ agentOwnerFeeBps: value, agentOwnerRecipient: AGENT_OWNER })).ok,
+      false,
+    );
+  }
+});
+
+test("non-finite basis points are validation errors instead of RangeErrors", () => {
+  for (const value of [NaN, Infinity, -Infinity]) {
+    const platformResult = validateFeePolicy(policy({ platformFeeBps: value }));
+    assert.equal(platformResult.ok, false);
+    assert.match(platformResult.errors.join(" "), /platformFeeBps must be a non-negative integer/);
+
+    const ownerResult = validateFeePolicy(
+      policy({ agentOwnerFeeBps: value, agentOwnerRecipient: AGENT_OWNER }),
+    );
+    assert.equal(ownerResult.ok, false);
+    assert.match(ownerResult.errors.join(" "), /agentOwnerFeeBps must be a non-negative integer/);
+  }
 });
 
 test("a fee with no recipient is refused rather than silently kept in escrow", () => {
@@ -208,8 +272,8 @@ test("snapshot addresses are trimmed but never case-folded", () => {
   assert.equal(frozen.platformRecipient, PLATFORM);
   assert.equal(frozen.agentOwnerRecipient, AGENT_OWNER);
 
-  const cased = snapshotFeePolicy(policy({ platformRecipient: PLATFORM.toUpperCase() }));
-  assert.equal(cased.platformRecipient, PLATFORM.toUpperCase(), "case is preserved verbatim");
+  const cased = snapshotFeePolicy(policy({ platformRecipient: PLATFORM.toLowerCase() }));
+  assert.equal(cased.platformRecipient, PLATFORM.toLowerCase(), "case is preserved verbatim");
 });
 
 // ── Whole-market conservation ─────────────────────────────────────────────────
@@ -412,7 +476,7 @@ test("one address receiving both fees is merged, not double-counted", () => {
   // merging them would pay one of them money the other earned.
   const notMerged = mergeAccruals([
     { recipient: PLATFORM, amountUnits: U(2), kind: "platform_fee" },
-    { recipient: PLATFORM.toUpperCase(), amountUnits: U(1), kind: "agent_owner_fee" },
+    { recipient: PLATFORM.toLowerCase(), amountUnits: U(1), kind: "agent_owner_fee" },
   ]);
   assert.equal(notMerged.length, 2);
 });
@@ -424,7 +488,7 @@ test("distinct recipients stay distinct and are ordered deterministically", () =
   ]);
   assert.deepEqual(
     merged.map((line) => line.recipient),
-    [PLATFORM.toLowerCase(), AGENT_OWNER.toLowerCase()],
+    [AGENT_OWNER, PLATFORM],
   );
 });
 

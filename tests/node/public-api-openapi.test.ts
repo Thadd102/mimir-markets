@@ -86,7 +86,7 @@ function responseExamplesOf(
 test("regeneration retains the existing feed filters and duplicate-parameter guidance", () => {
   const doc = buildPublicOpenApiDocument() as Record<string, unknown>;
   const params = getOperation(doc, "/api/vs").parameters as Array<{ name: string; description: string; schema: { maxItems?: number } }>;
-  assert.deepEqual(params.map((param) => param.name), ["refresh", "cursor", "categories", "states", "limit"]);
+  assert.deepEqual(params.map((param) => param.name), ["refresh", "cursor", "sort", "categories", "states", "limit"]);
   for (const name of ["categories", "states"]) {
     assert.equal(params.find((param) => param.name === name)!.schema.maxItems, 10);
   }

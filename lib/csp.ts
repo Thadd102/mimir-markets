@@ -70,6 +70,14 @@
  * additional authority; it only restricts where the browser may connect.
  */
 
+import { createHash } from "node:crypto";
+import { THEME_BOOTSTRAP_SCRIPT } from "./theme-bootstrap-script.js";
+
+/** CSP source for the inline theme bootstrap script in app/layout.tsx. */
+export const THEME_BOOTSTRAP_SCRIPT_HASH = `sha256-${createHash("sha256")
+  .update(THEME_BOOTSTRAP_SCRIPT)
+  .digest("base64")}`;
+
 export const CSP_DIRECTIVES = {
   "default-src": ["'self'"],
   "script-src": ["'self'", "'unsafe-inline'"],
@@ -117,12 +125,46 @@ export const CSP_DIRECTIVES = {
 
 export const CSP_UPGRADE_INSECURE = "upgrade-insecure-requests";
 
-export function buildCSP(): string {
-  const parts = Object.entries(CSP_DIRECTIVES).map(
+/**
+ * Strict script-src (hash, no 'unsafe-inline'), sent as
+ * `Content-Security-Policy-Report-Only` for now. The enforced policy keeps
+ * 'unsafe-inline' until nonces are wired: the App Router emits inline RSC
+ * scripts without a nonce, so enforcing this would block hydration (#1205).
+ */
+export const REPORT_ONLY_SCRIPT_SRC = ["'self'", `'${THEME_BOOTSTRAP_SCRIPT_HASH}'`] as const;
+
+function serializeCSP(directives: Record<string, readonly string[]>): string {
+  const parts = Object.entries(directives).map(
     ([directive, values]) => `${directive} ${values.join(" ")}`
   );
   parts.push(CSP_UPGRADE_INSECURE);
   return parts.join("; ");
+}
+
+export function buildCSP(): string {
+  return serializeCSP(CSP_DIRECTIVES);
+}
+
+/** The report-only policy: the enforced directives with the strict script-src. */
+export function buildReportOnlyCSP(): string {
+  return serializeCSP({ ...CSP_DIRECTIVES, "script-src": REPORT_ONLY_SCRIPT_SRC });
+}
+
+/**
+ * Validate the report-only policy: everything `validateCSP` checks, plus a
+ * script-src that pins the theme bootstrap hash and has no 'unsafe-inline'.
+ */
+export function validateReportOnlyCSP(csp: string): CSPValidationResult {
+  const base = validateCSP(csp);
+  const errors = [...base.errors];
+  const scriptSrc = parseCSP(csp).get("script-src") ?? [];
+  if (scriptSrc.includes("'unsafe-inline'")) {
+    errors.push("report-only script-src must not include 'unsafe-inline'");
+  }
+  if (!scriptSrc.includes(`'${THEME_BOOTSTRAP_SCRIPT_HASH}'`)) {
+    errors.push(`report-only script-src must pin the theme bootstrap hash ${THEME_BOOTSTRAP_SCRIPT_HASH}`);
+  }
+  return { valid: errors.length === 0, errors };
 }
 
 /** Parse a CSP string into a map of directive -> values. */
@@ -290,3 +332,23 @@ export function validateCSP(csp: string): CSPValidationResult {
  */
 export const FAIL_CLOSED_CSP =
   "default-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests";
+
+/**
+ * Security headers matrix — the complete set expected on every route.
+ * Includes CSP plus additional hardening headers.
+ */
+export const SECURITY_HEADERS = {
+  "Content-Security-Policy": buildCSP(),
+  "Content-Security-Policy-Report-Only": buildReportOnlyCSP(),
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(self)",
+  "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "X-DNS-Prefetch-Control": "off",
+  "X-Permitted-Cross-Domain-Policies": "none",
+} as const;
+
+export type SecurityHeaderKey = keyof typeof SECURITY_HEADERS;

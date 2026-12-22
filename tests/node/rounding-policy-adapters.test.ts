@@ -3,7 +3,16 @@ import test from "node:test";
 import { StrKey } from "@stellar/stellar-sdk";
 import { AssembledTransaction, Ok, type AssembledTransactionOptions } from "@stellar/stellar-sdk/contract";
 
-import { claimChallengerPayoutVersioned, quoteChallengerPayoutVersioned } from "../../lib/contract";
+import {
+  claimChallengerPayoutVersioned,
+  getAccruedFees,
+  getPlatformStats,
+  getSquadDeposit,
+  getWithdrawable,
+  previewSquadClaim,
+  quoteChallengerPayout,
+  quoteChallengerPayoutVersioned,
+} from "../../lib/contract";
 import { UnsupportedRoundingPolicyVersion } from "../../lib/rounding-policy";
 import { MimirMarket } from "../../sdk/contracts";
 import { StellarTransactionError } from "../../lib/settlement-retry";
@@ -18,6 +27,15 @@ function configureSyntheticMarket(t: test.TestContext): void {
   t.after(() => {
     if (previous === undefined) delete process.env.NEXT_PUBLIC_STELLAR_MARKET_CONTRACT_ID;
     else process.env.NEXT_PUBLIC_STELLAR_MARKET_CONTRACT_ID = previous;
+  });
+}
+
+function configureSyntheticSquad(t: test.TestContext): void {
+  const previous = process.env.NEXT_PUBLIC_STELLAR_SQUAD_CONTRACT_ID;
+  process.env.NEXT_PUBLIC_STELLAR_SQUAD_CONTRACT_ID = contractId;
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_STELLAR_SQUAD_CONTRACT_ID;
+    else process.env.NEXT_PUBLIC_STELLAR_SQUAD_CONTRACT_ID = previous;
   });
 }
 
@@ -49,9 +67,58 @@ test("versioned preview decodes the shared atomic fixture through the generated 
     return { result: options.parseResultXdr(encoded) } as AssembledTransaction<unknown>;
   });
   assert.deepEqual(await quoteChallengerPayoutVersioned(7, challenger, 1), {
-    roundingPolicyVersion: 1, gross: 2.0132013, fee: 0.00002, net: 2.0131813, claimed: false,
+    roundingPolicyVersion: 1, gross: BigInt(row.gross), fee: BigInt(row.fee), net: BigInt(row.net), claimed: false,
   });
   assert.equal(fakeBuild.mock.callCount(), 1);
+});
+
+test("market balance and payout readers preserve atomic values above 2^53 and sub-cent dust", async (t) => {
+  configureSyntheticMarket(t);
+  const gross = 9_007_199_254_740_993n;
+  const fee = 1n;
+  const net = gross - fee;
+  t.mock.method(AssembledTransaction, "build", async (options: AssembledTransactionOptions<unknown>) => {
+    const result = options.method === "quote_challenger_payout"
+      ? { gross, fee, net, claimed: false }
+      : options.method === "get_withdrawable"
+        ? gross
+        : options.method === "get_platform_stats"
+          ? { total_claims: 3n, resolved: 2n, balance: gross, fees_accrued: fee, fees_claimed: gross }
+          : fee;
+    return { result: new Ok(result) } as AssembledTransaction<unknown>;
+  });
+
+  assert.equal(await getWithdrawable(challenger), gross);
+  assert.equal(await getAccruedFees(challenger), fee);
+  assert.deepEqual(await getPlatformStats(), {
+    total_claims: 3,
+    total_resolved: 2,
+    total_pool: gross,
+    fees_accrued: fee,
+    fees_claimed: gross,
+  });
+  assert.deepEqual(await quoteChallengerPayout(7, challenger), {
+    gross,
+    fee,
+    net,
+    claimed: false,
+  });
+});
+
+test("squad balance and payout readers preserve atomic values above 2^53 and sub-cent dust", async (t) => {
+  configureSyntheticSquad(t);
+  const gross = 9_007_199_254_740_993n;
+  const fee = 1n;
+  const net = gross - fee;
+  t.mock.method(AssembledTransaction, "build", async (options: AssembledTransactionOptions<unknown>) => {
+    const result = options.method === "preview_claim"
+      ? { gross, fee, net }
+      : gross;
+    return { result: new Ok(result) } as AssembledTransaction<unknown>;
+  });
+
+  assert.equal(await getSquadDeposit(7, 0, challenger), gross);
+  assert.deepEqual(await previewSquadClaim(7, 0, challenger), { gross, fee, net });
 });
 
 test("versioned preview refuses an unsupported version returned by the contract", async (t) => {

@@ -28,6 +28,8 @@ This guide collects causes, code references, and fixes for errors contributors, 
   - [18. Metadata Exceeds Byte Budget (#41 / #42)](#18-metadata-exceeds-byte-budget-41--42)
   - [19. Unconfigured Council Personas](#19-unconfigured-council-personas)
   - [20. Uncertain Challenge Stake Submission (Recovery Panel)](#20-uncertain-challenge-stake-submission-recovery-panel)
+  - [21. Screen-Reader Focus & Announcements After Challenge Result Refresh](#21-screen-reader-focus--announcements-after-challenge-result-refresh)
+  - [22. Private Market Asks for the Invite Link Again](#22-private-market-asks-for-the-invite-link-again)
 - [Contract Error Code Reference](#contract-error-code-reference)
   - [`mimir-market` Error Codes (1–47)](#mimir-market-error-codes-147)
   - [`mimir-squad` Error Codes (1–32)](#mimir-squad-error-codes-132)
@@ -386,6 +388,16 @@ When `estimateStale` is set the market page labels the deadline "estimate may be
   - `lib/challenge-refresh-focus.ts` (`deriveChallengeResultState`, `buildChallengeRefreshAnnouncement`, `resolveSurvivingChallengeAction`, `applyChallengeRefreshFocusTransition`, `restoreFocusToChallengeAction`)
   - `hooks/useVsDetail.ts` (`challengeResultState`, `challengeRefreshAnnouncement`, `resolveFocusAfterRefresh`)
   - `components/vs/CreateChallengeTicket.tsx` (optional `challengeResultState`, `resultTxHash`, `onRefreshResult` props; `data-testid="challenge-result-live-region"` and `data-challenge-action` markers)
+
+### 22. Private Market Asks for the Invite Link Again
+
+- **Behavior**:
+  - A private market opened earlier without `?invite=` shows its content redacted again, as if the invite key had never been used on this browser.
+- **Cause**: Invite keys from private links are remembered in `localStorage` under `proven.privateInviteKeys`, with the order they were stored in `proven.privateInviteKeys.order`. The map keeps at most `MAX_STORED_INVITE_KEYS = 50` keys and evicts the oldest first; reopening a link makes its key the newest again. Entries that are not strings, are empty or exceed `MAX_STORED_INVITE_KEY_BYTES = 128` (the contract's `MAX_INVITE_KEY_BYTES`) are dropped on read, and a corrupted or non-object payload is treated as empty.
+- **Fix**: Open the original private link (with its `?invite=` key) once more; the key is stored again. Clearing site data has the same effect as eviction. The stored key only unlocks the API and UI; the claim is still checked against `invite_key_hash` on every read.
+- **Code Location**:
+  - `lib/private-links.ts` (`rememberPrivateInviteKey`, `getStoredPrivateInviteKey`)
+  - `app/[locale]/vs/[id]/page.tsx` (stores `?invite=` and reads the remembered key)
 
 ---
 

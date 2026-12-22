@@ -19,13 +19,52 @@ export function createApiError(code: string, message: string): ApiErrorShape {
   };
 }
 
-export function parsePositiveIntegerParam(value: string | undefined): number | null {
-  if (!value) {
+const CANONICAL_NON_NEGATIVE_INTEGER_PATTERN = /^(0|[1-9]\d*)$/;
+const CANONICAL_POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/;
+
+export function parseNonNegativeIntegerParam(value: string | undefined): number | null {
+  if (!value || !CANONICAL_NON_NEGATIVE_INTEGER_PATTERN.test(value)) {
     return null;
   }
 
   const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    return null;
+  }
+
+  return parsed;
+}
+
+export function parsePositiveIntegerParam(value: string | undefined): number | null {
+  if (!value || !CANONICAL_POSITIVE_INTEGER_PATTERN.test(value)) {
+    return null;
+  }
+
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return null;
+  }
+
+  return parsed;
+}
+
+export const CHALLENGE_OPPORTUNITIES_MAX_LIMIT = 100;
+
+/**
+ * Parse a `limit` query value written as a canonical decimal integer.
+ *
+ * Only plain digits without a leading zero, sign, decimal point, exponent,
+ * hex prefix or surrounding whitespace are accepted, and the value must lie
+ * between 1 and `max`. Anything else returns null so the caller can reject it
+ * instead of silently truncating or clamping.
+ */
+export function parseCanonicalLimitParam(value: string, max: number): number | null {
+  if (!CANONICAL_POSITIVE_INTEGER_PATTERN.test(value)) {
+    return null;
+  }
+
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > max) {
     return null;
   }
 

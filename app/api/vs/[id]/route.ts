@@ -6,6 +6,7 @@ import {
   parsePositiveIntegerParam,
 } from "@/lib/server/api-validation";
 import { apiError } from "@/lib/api/errors";
+import { clientIpFrom } from "@/lib/api/origin";
 import { getVsDetailSnapshot, getVsWithInvite } from "@/lib/server/vs-index";
 import { makeContractFreshness } from "@/lib/vs-freshness";
 import { VS_CACHE_HEADERS } from "@/lib/server/vs-cache";
@@ -67,7 +68,7 @@ export async function GET(
     if (inviteKey) {
       // Invite keys are guessable by brute force only if guesses are free.
       const { authorizeRequest } = await import("@/lib/api/policy");
-      const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || undefined;
+      const ip = clientIpFrom(request.headers);
       const gate = await authorizeRequest("public_read", { route: "/api/vs/[id]?invite", ip });
       if (!gate.allowed && gate.error) {
         return NextResponse.json(gate.error.body, { status: gate.error.status, headers: gate.error.headers });

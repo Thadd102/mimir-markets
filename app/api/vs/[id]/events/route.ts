@@ -14,16 +14,23 @@ import {
   SSE_MAX_DURATION_MS,
   SSE_POLL_INTERVAL_MS,
   SSE_RETRY_MS,
+  resolveClientAddress,
+  VsStreamLimiter,
   type VsIndexFingerprint,
 } from "@/lib/vs-events";
 import { getVsIndexFingerprint } from "@/lib/server/vs-events";
 
 export const dynamic = "force-dynamic";
 
+// Per-instance cap on concurrent streams per client address (issue #1212);
+// see SSE_MAX_STREAMS_PER_CLIENT in lib/vs-events.ts for the documented cap.
+const streamLimiter = new VsStreamLimiter();
+
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  let releaseSlot: (() => void) | null = null;
   try {
     const { id } = await params;
     const vsId = parsePositiveIntegerParam(id);
@@ -40,6 +47,18 @@ export async function GET(
       return NextResponse.json(err.body, { status: err.status, headers: err.headers });
     }
 
+    releaseSlot = streamLimiter.tryAcquire(
+      resolveClientAddress(request.headers)
+    );
+    if (!releaseSlot) {
+      const err = apiError(
+        "rate_limited",
+        "Too many concurrent event streams for this client"
+      );
+      return NextResponse.json(err.body, { status: err.status, headers: err.headers });
+    }
+
+    const release = releaseSlot;
     const encoder = new TextEncoder();
     let pollIntervalId: NodeJS.Timeout | null = null;
     let heartbeatIntervalId: NodeJS.Timeout | null = null;
@@ -49,6 +68,7 @@ export async function GET(
     const stream = new ReadableStream({
       async start(controller) {
         function cleanup() {
+          release();
           if (isStreamClosed) return;
           isStreamClosed = true;
           if (pollIntervalId) {
@@ -98,7 +118,13 @@ export async function GET(
         safeSend(formatSseComment("connected"));
 
         // 2. Read initial index fingerprint
-        let lastFingerprint: VsIndexFingerprint | null = await getVsIndexFingerprint(vsId);
+        let lastFingerprint: VsIndexFingerprint | null;
+        try {
+          lastFingerprint = await getVsIndexFingerprint(vsId);
+        } catch {
+          safeClose();
+          return;
+        }
 
         // 3. Cheap index polling loop
         pollIntervalId = setInterval(async () => {
@@ -136,6 +162,7 @@ export async function GET(
         }, SSE_MAX_DURATION_MS);
       },
       cancel() {
+        release();
         if (!isStreamClosed) {
           isStreamClosed = true;
           if (pollIntervalId) clearInterval(pollIntervalId);
@@ -155,6 +182,7 @@ export async function GET(
       },
     });
   } catch {
+    releaseSlot?.();
     const err = apiError("internal_error", "Unable to open events stream");
     return NextResponse.json(err.body, { status: err.status, headers: err.headers });
   }

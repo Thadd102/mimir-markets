@@ -43,8 +43,14 @@ export interface LeaderboardEntry {
    * without limit. The mean plus the qualifying floor ranks judgement instead.
    */
   convictionPerPosition: number;
-  /** Realized profit and loss in display USDC. Negative is a real result. */
+  /** Exact realized profit and loss in atomic USDC units (7 decimals). Negative is a real result. */
+  realizedPnlUnits: bigint;
+  /** Realized profit and loss in display USDC, converted from realizedPnlUnits at the edge. */
   realizedPnlUsdc: number;
+  /** Exact settled volume (sum of decisive stakes) in atomic USDC units (7 decimals). */
+  volumeUnits: bigint;
+  /** Settled volume in display USDC, converted from volumeUnits at the edge. */
+  volumeUsdc: number;
   /** Positions taken early on the minority side — the "early backer" marker. */
   earlyUnderdogCount: number;
   /** Categories this actor has settled positions in, sorted. */
@@ -58,13 +64,14 @@ export interface LeaderboardInput {
   actorType: ActorType;
   positions: ScoredPosition[];
   /**
-   * Gross payout per winning claim, in display USDC.
+   * Gross payout per winning claim, in atomic USDC units (`bigint`, 7 decimals)
+   * or display USDC (`number`, converted to atomic units on entry).
    *
    * Passed through to computeConviction rather than a pre-computed PnL, so the
    * money number on the leaderboard is derived by the same code as everywhere else
    * — two places computing PnL is two places for it to disagree.
    */
-  payouts?: Map<number, number>;
+  payouts?: ReadonlyMap<number, number | bigint>;
   /** Claims where this actor was on both sides, excluded from scoring. */
   selfDealtClaims?: number;
 }
@@ -115,7 +122,10 @@ function statsFor(input: LeaderboardInput, category?: string): LeaderboardEntry 
     convictionScore: conviction.score,
     convictionPerPosition:
       conviction.positionsScored > 0 ? conviction.score / conviction.positionsScored : 0,
+    realizedPnlUnits: conviction.realizedPnlUnits,
     realizedPnlUsdc: conviction.realizedPnlUsdc,
+    volumeUnits: conviction.volumeUnits,
+    volumeUsdc: conviction.volumeUsdc,
     earlyUnderdogCount: conviction.earlyUnderdogCount,
     categories: [
       ...new Set(positions.map((p) => (p.category ?? "").trim()).filter((c) => c.length > 0)),
@@ -285,6 +295,7 @@ export function positionsFromProjection(args: {
       resolvedAt: times?.resolvedAt,
       outcome: outcomeFor(claim.state, claim.winnerSide, "challengers"),
       stakeUsdc: args.stakeToUsdc(challenger.stakeUnits),
+      stakeUnits: challenger.stakeUnits,
       // Share of its OWN side's pool, which is what the underdog factor wants.
       sideShareBpsAtEntry:
         claim.totalChallengerStakeUnits > 0n
@@ -321,10 +332,12 @@ export function positionsFromProjection(args: {
     };
 
     const creatorOutcome = outcomeFor(claim.state, claim.winnerSide, "creator");
+    const creatorStakeUnits = args.creatorStakeUnitsFor(claim.claimId);
     record(claim.creator, {
       ...base,
       outcome: creatorOutcome,
-      stakeUsdc: args.stakeToUsdc(args.creatorStakeUnitsFor(claim.claimId)),
+      stakeUsdc: args.stakeToUsdc(creatorStakeUnits),
+      stakeUnits: creatorStakeUnits,
       // The creator is one side of the whole pool, so its share of its own side is
       // always the entire side.
       sideShareBpsAtEntry: 10_000,

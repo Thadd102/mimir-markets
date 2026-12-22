@@ -41,7 +41,7 @@ Amounts are integer USDC; no value is expressed in XLM.
 - Returns transitions with `seq > cursor`, oldest first. Use `cursor = 0` for
   the first page, then the previous page's `next_cursor`.
 - `limit` is capped at `MAX_HISTORY_PAGE_SIZE` (50). `limit = 0` means 50; a
-  larger `limit` is refused with `HistoryPageTooLarge` (49) before any storage
+  larger `limit` is refused with `HistoryPageTooLarge` (50) before any storage
   is read.
 - A page opens the claim's history head plus one entry per returned
   transition. It never reads the challenger roster, so its cost is O(page)
@@ -64,8 +64,23 @@ Amounts are integer USDC; no value is expressed in XLM.
 | `from_genesis` | `true` when seq 1 is the claim's `Created` transition. `false` when the claim existed before history tracking: its earlier transitions were never recorded on chain and must be reconstructed from contract events or the read index. |
 | `missing_seq` | `Some(s)` when entry `s` should exist but could not be read (absent from live state, e.g. archived after its TTL lapsed and not restored). The page stops *before* `s` instead of skipping it; `next_cursor` is then `Some(s)` if later entries exist, so a caller can step past the gap deliberately. |
 
-Entries are bumped to the usual ~30-day TTL when written and when read, like
-other persistent views.
+Entries are bumped to the usual ~30-day TTL when written and when read inside a
+submitted transaction, like other persistent views. Indexers that read through
+simulation cannot extend TTLs via `get_claim_history`, so `mimir-market` also
+exposes a bounded, permissionless TTL bump:
+
+```
+bump_claim_history(claim_id: u64, from_seq: u32, count: u32) -> Result<u32, Error>
+```
+
+It extends the TTL of the claim's history head and of up to
+`MAX_HISTORY_PAGE_SIZE` (50) present entries starting at `from_seq`
+(`from_seq = 0` is treated as `1`). It requires no auth, moves no funds, never
+creates or rewrites entries, refuses `count > MAX_HISTORY_PAGE_SIZE` with
+`HistoryPageTooLarge` (50) before any storage read, returns `0` without reading
+storage when `count = 0`, skips archived entries without failing, returns the
+number of entries actually bumped, and returns `ClaimNotFound` (12) for unknown
+claim ids.
 
 ## Compatibility
 

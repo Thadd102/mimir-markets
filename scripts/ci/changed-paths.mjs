@@ -83,6 +83,11 @@ const FILE_SCOPES = [
   ["npm-shrinkwrap.json", "tests"],
 
   ["proxy.ts", "agents"],
+
+  // The contracts job runs this guard and reads its allowlist before cargo
+  // test, so editing either must re-run that job, not only the node tests.
+  ["scripts/ci/check-contract-modules.mjs", "contracts"],
+  ["scripts/ci/contract-modules-allowlist.json", "contracts"],
 ];
 
 const SHARED_FILES = new Set([

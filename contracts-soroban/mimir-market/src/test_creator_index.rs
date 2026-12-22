@@ -24,3 +24,22 @@ fn creator_claims_indexing_and_pagination() {
     assert_eq!(total_all, 3);
     assert_eq!(page_all.len(), 3);
 }
+
+#[test]
+fn creator_claims_offset_past_end_returns_empty_page_with_total() {
+    let f = Fixture::new(0, 0);
+    let creator = f.user(100 * USDC);
+    f.client().create_claim(&creator, &f.params(2 * USDC));
+    f.client().create_claim(&creator, &f.params(3 * USDC));
+
+    for offset in [2u32, 3, 100] {
+        let (page, total) = f.client().get_creator_claims(&creator, &offset, &2);
+        assert_eq!(total, 2);
+        assert_eq!(page.len(), 0);
+    }
+
+    let stranger = f.user(0);
+    let (empty, total) = f.client().get_creator_claims(&stranger, &0, &10);
+    assert_eq!(total, 0);
+    assert_eq!(empty.len(), 0);
+}

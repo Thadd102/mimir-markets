@@ -3,6 +3,7 @@ import test from "node:test";
 
 import type { SourceClaimDraftCandidate } from "../../lib/claimDrafts";
 import type { VSData } from "../../lib/contract";
+import { getSeedChallengeOpportunities } from "../../lib/challengeOpportunitySeeds";
 import { findExistingOpportunityClaim } from "../../lib/server/challenge-opportunities";
 
 const BASE_CANDIDATE: SourceClaimDraftCandidate = {
@@ -61,4 +62,47 @@ test("findExistingOpportunityClaim ignores claims from different sources", () =>
   ]);
 
   assert.equal(match, undefined);
+});
+
+const LOCALES = ["en", "es"] as const;
+
+test("challenge opportunity seeds have unique ids and https primary source URLs", () => {
+  for (const locale of LOCALES) {
+    const seeds = getSeedChallengeOpportunities(locale);
+    assert.ok(seeds.length > 0, `${locale} seed list should not be empty`);
+    const ids = new Set<string>();
+
+    for (const seed of seeds) {
+      assert.ok(seed.id.length > 0, `seed id should be non-empty in ${locale}`);
+      assert.ok(!ids.has(seed.id), `duplicate seed id ${seed.id} in ${locale}`);
+      ids.add(seed.id);
+
+      assert.equal(
+        new URL(seed.sourceUrl).protocol,
+        "https:",
+        `seed ${seed.id} sourceUrl should use https`,
+      );
+      assert.equal(
+        seed.sourceUrl,
+        seed.candidate.primaryResolutionSource,
+        `seed ${seed.id} sourceUrl should match its primary resolution source`,
+      );
+    }
+  }
+});
+
+test("challenge opportunity seed locales do not drift in length or ids", () => {
+  const enSeeds = getSeedChallengeOpportunities("en");
+  const esSeeds = getSeedChallengeOpportunities("es");
+
+  assert.equal(
+    enSeeds.length,
+    esSeeds.length,
+    "English and Spanish seed lists should have the same length",
+  );
+  assert.deepEqual(
+    enSeeds.map((seed) => seed.id),
+    esSeeds.map((seed) => seed.id),
+    "English and Spanish seed ids should match, in the same order",
+  );
 });

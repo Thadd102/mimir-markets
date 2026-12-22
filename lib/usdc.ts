@@ -33,7 +33,9 @@ import {
 
 import {
   NETWORK_PASSPHRASE,
+  TESTNET_NETWORK_PASSPHRASE,
   createSorobanRpcServer,
+  getNetworkPassphrase,
   getUsdcIssuer,
   getUsdcSacId,
   isAccountAddress,
@@ -45,8 +47,37 @@ import {
  * Circle's official Stellar Testnet USDC issuer. Verified against Horizon:
  * `home_domain: centre.io`, `auth_required: false`, `auth_revocable: true`.
  */
-export const USDC_ISSUER =
-  getUsdcIssuer() || "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+export const TESTNET_USDC_ISSUER =
+  "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+
+/**
+ * Resolve the USDC issuer for the configured Stellar network.
+ *
+ * Uses `NEXT_PUBLIC_STELLAR_USDC_ISSUER` when explicitly configured. Falls back
+ * to Circle's built-in Testnet USDC issuer only when the configured network
+ * passphrase is Stellar Testnet; on mainnet or custom passphrases, an explicit
+ * issuer is required.
+ */
+export function resolveUsdcIssuer(
+  options: {
+    issuer?: string;
+    networkPassphrase?: string;
+  } = {},
+): string {
+  const explicitIssuer = (options.issuer ?? getUsdcIssuer()).trim();
+  if (explicitIssuer) return explicitIssuer;
+
+  const passphrase = (options.networkPassphrase ?? getNetworkPassphrase()).trim();
+  if (passphrase === TESTNET_NETWORK_PASSPHRASE) {
+    return TESTNET_USDC_ISSUER;
+  }
+
+  throw new Error(
+    `NEXT_PUBLIC_STELLAR_USDC_ISSUER is required for non-testnet network passphrase "${passphrase}"`,
+  );
+}
+
+export const USDC_ISSUER = resolveUsdcIssuer();
 
 export const USDC_SYMBOL = "USDC";
 export const USDC_CODE = "USDC";

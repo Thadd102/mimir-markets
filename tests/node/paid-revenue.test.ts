@@ -18,6 +18,7 @@ import {
   recordPayment,
   getRevenueSummary,
   baselineCalls,
+  baselineAtomic,
   baselineUsdc,
   getStoredReceipt,
   explainPaymentFreshness,
@@ -207,6 +208,19 @@ test("PAYMENTS_BASELINE_CALLS unset reports baselineCalls as 0", async () => {
   }
 });
 
+test("PAYMENTS_BASELINE_CALLS empty reports baselineCalls as 0", () => {
+  assert.equal(baselineCalls({ PAYMENTS_BASELINE_CALLS: "" }), 0);
+});
+
+test("PAYMENTS_BASELINE_CALLS rejects malformed values with its variable name", () => {
+  for (const value of ["12k", "1,000", "1.5", "01"]) {
+    assert.throws(
+      () => baselineCalls({ PAYMENTS_BASELINE_CALLS: value }),
+      /PAYMENTS_BASELINE_CALLS/,
+    );
+  }
+});
+
 test("PAYMENTS_BASELINE_USDC adds to totalUsdc", async () => {
   const savedCalls = process.env.PAYMENTS_BASELINE_CALLS;
   const savedUsdc = process.env.PAYMENTS_BASELINE_USDC;
@@ -221,6 +235,24 @@ test("PAYMENTS_BASELINE_USDC adds to totalUsdc", async () => {
     else process.env.PAYMENTS_BASELINE_CALLS = savedCalls;
     if (savedUsdc === undefined) delete process.env.PAYMENTS_BASELINE_USDC;
     else process.env.PAYMENTS_BASELINE_USDC = savedUsdc;
+  }
+});
+
+test("PAYMENTS_BASELINE_USDC accepts up to seven decimal places", () => {
+  assert.equal(baselineAtomic({ PAYMENTS_BASELINE_USDC: "0.0000001" }), 1n);
+});
+
+test("PAYMENTS_BASELINE_USDC unset or empty reports zero", () => {
+  assert.equal(baselineAtomic({}), 0n);
+  assert.equal(baselineAtomic({ PAYMENTS_BASELINE_USDC: "" }), 0n);
+});
+
+test("PAYMENTS_BASELINE_USDC rejects malformed values with its variable name", () => {
+  for (const value of ["12k", "1,000", "1.00000000", "01.5"]) {
+    assert.throws(
+      () => baselineAtomic({ PAYMENTS_BASELINE_USDC: value }),
+      /PAYMENTS_BASELINE_USDC/,
+    );
   }
 });
 

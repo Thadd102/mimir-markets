@@ -171,6 +171,98 @@ test("isPrivateAddress covers both families", () => {
   assert.equal(isPrivateAddress("93.184.216.34"), false);
 });
 
+test("extended private IPv4 and IPv6 ranges (table)", () => {
+  const cases: ReadonlyArray<{ label: string; address: string; expectedPrivate: boolean }> = [
+    // Hex IPv4-mapped IPv6 (::ffff:0:0/96) — private embedded IPv4
+    { label: "hex IPv4-mapped loopback", address: "::ffff:7f00:1", expectedPrivate: true },
+    { label: "hex IPv4-mapped loopback (bracketed)", address: "[::ffff:7f00:1]", expectedPrivate: true },
+    { label: "hex IPv4-mapped loopback (full form)", address: "0:0:0:0:0:ffff:7f00:0001", expectedPrivate: true },
+    { label: "hex IPv4-mapped cloud metadata", address: "::ffff:a9fe:a9fe", expectedPrivate: true },
+    { label: "hex IPv4-mapped RFC1918 10/8", address: "::ffff:0a00:0001", expectedPrivate: true },
+    { label: "hex IPv4-mapped benchmarking 198.18/15", address: "::ffff:c612:0001", expectedPrivate: true },
+    // Hex IPv4-mapped IPv6 — public controls
+    { label: "hex IPv4-mapped public (93.184.216.34)", address: "::ffff:5db8:d822", expectedPrivate: false },
+    { label: "hex IPv4-mapped public (8.8.8.8)", address: "::ffff:0808:0808", expectedPrivate: false },
+
+    // NAT64 well-known prefix (64:ff9b::/96)
+    { label: "NAT64 well-known dotted loopback", address: "64:ff9b::127.0.0.1", expectedPrivate: true },
+    { label: "NAT64 well-known hex loopback", address: "64:ff9b::7f00:1", expectedPrivate: true },
+    { label: "NAT64 well-known hex public IPv4", address: "64:ff9b::5db8:d822", expectedPrivate: true },
+    { label: "NAT64 well-known expanded", address: "0064:ff9b:0:0:0:0:c0a8:0101", expectedPrivate: true },
+    // NAT64 — public controls outside 64:ff9b::/96
+    { label: "outside NAT64 prefix (64:ff9c::1)", address: "64:ff9c::1", expectedPrivate: false },
+    { label: "outside NAT64 /96 (64:ff9b:1::1)", address: "64:ff9b:1::1", expectedPrivate: false },
+
+    // 6to4 (2002::/16) — private embedded IPv4
+    { label: "6to4 loopback (127.0.0.1)", address: "2002:7f00:0001::1", expectedPrivate: true },
+    { label: "6to4 RFC1918 (10.0.0.1)", address: "2002:0a00:0001::1", expectedPrivate: true },
+    { label: "6to4 cloud metadata (169.254.169.254)", address: "2002:a9fe:a9fe::1", expectedPrivate: true },
+    { label: "6to4 RFC1918 (172.16.0.1)", address: "2002:ac10:0001::1", expectedPrivate: true },
+    { label: "6to4 RFC1918 (192.168.1.1)", address: "2002:c0a8:0101::1", expectedPrivate: true },
+    { label: "6to4 benchmarking (198.18.0.1)", address: "2002:c612:0001::1", expectedPrivate: true },
+    // 6to4 — public embedded IPv4 controls
+    { label: "6to4 public (93.184.216.34)", address: "2002:5db8:d822::1", expectedPrivate: false },
+    { label: "6to4 public (8.8.8.8)", address: "2002:0808:0808::1", expectedPrivate: false },
+    { label: "6to4 public boundary (172.32.0.1)", address: "2002:ac20:0001::1", expectedPrivate: false },
+
+    // IPv6 multicast (ff00::/8)
+    { label: "IPv6 multicast base (ff00::1)", address: "ff00::1", expectedPrivate: true },
+    { label: "IPv6 multicast link-local (ff02::1)", address: "ff02::1", expectedPrivate: true },
+    { label: "IPv6 multicast global (ff0e::1)", address: "ff0e::1", expectedPrivate: true },
+    { label: "IPv6 multicast upper bound", address: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", expectedPrivate: true },
+    // IPv6 public controls
+    { label: "IPv6 public (2001:4860:4860::8888)", address: "2001:4860:4860::8888", expectedPrivate: false },
+    { label: "IPv6 public (2606:2800:220:1::1)", address: "2606:2800:220:1::1", expectedPrivate: false },
+
+    // IPv4 benchmarking (198.18.0.0/15) + boundary public controls
+    { label: "IPv4 benchmarking lower bound", address: "198.18.0.0", expectedPrivate: true },
+    { label: "IPv4 benchmarking interior", address: "198.18.0.1", expectedPrivate: true },
+    { label: "IPv4 benchmarking upper bound", address: "198.19.255.255", expectedPrivate: true },
+    { label: "IPv4 below benchmarking range", address: "198.17.255.255", expectedPrivate: false },
+    { label: "IPv4 above benchmarking range", address: "198.20.0.0", expectedPrivate: false },
+  ];
+
+  for (const { label, address, expectedPrivate } of cases) {
+    assert.equal(
+      isPrivateAddress(address),
+      expectedPrivate,
+      `${label} (${address}): expected isPrivateAddress=${expectedPrivate}`,
+    );
+  }
+});
+
+test("checkUrl and checkResolvedAddresses block extended private forms", () => {
+  for (const url of [
+    "http://[::ffff:127.0.0.1]/",
+    "http://[::ffff:7f00:1]/",
+    "http://[64:ff9b::127.0.0.1]/",
+    "http://[2002:7f00:1::1]/",
+    "http://[ff02::1]/",
+    "http://198.18.0.1/",
+  ]) {
+    const verdict = checkUrl(url);
+    assert.equal(verdict.allowed, false, `checkUrl should block ${url}`);
+    assert.equal(verdict.reason, "private_ip", `checkUrl reason for ${url}`);
+  }
+
+  for (const ip of [
+    "::ffff:7f00:1",
+    "64:ff9b::7f00:1",
+    "2002:a9fe:a9fe::1",
+    "ff02::1",
+    "198.19.0.1",
+  ]) {
+    const verdict = checkResolvedAddresses([ip]);
+    assert.equal(verdict.allowed, false, `checkResolvedAddresses should block ${ip}`);
+    assert.equal(verdict.reason, "private_ip", `checkResolvedAddresses reason for ${ip}`);
+  }
+
+  // Public controls remain allowed
+  assert.equal(checkUrl("http://[2002:5db8:d822::1]/").allowed, true);
+  assert.equal(checkUrl("http://198.20.0.1/").allowed, true);
+  assert.equal(checkResolvedAddresses(["2002:5db8:d822::1", "198.17.255.255"]).allowed, true);
+});
+
 // ── Domain policy ─────────────────────────────────────────────────────────────
 
 test("an empty allowlist permits any public host", () => {

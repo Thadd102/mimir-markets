@@ -19,11 +19,6 @@
  * The card renders even at zero, with "nothing parked" rather than nothing at
  * all: someone who was told a payout failed needs to be able to come here and
  * see that it is now zero because they already pulled it.
- *
- * Preflight preview: before a pull is signed, the card shows the fee and reserve
- * readiness and the exact USDC exposure from the current simulation. This is a
- * read-only estimate; nothing is submitted until the user confirms the action,
- * and the preview is clearly labelled as not an executed transaction.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -31,7 +26,7 @@ import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { claimFees, getAccruedFees, getWithdrawable, withdraw } from "@/lib/contract";
-import { getUsdcBalanceUnits, unitsToUsdc } from "@/lib/usdc";
+import { formatAtomicUsdc, getUsdcBalanceUnits, unitsToUsdc } from "@/lib/usdc";
 import { useWallet } from "@/lib/wallet";
 import { acquireTxLock } from "@/lib/tx-lock";
 import { evaluateUsdcTrustlineGate } from "@/lib/usdcTrustlineGate";
@@ -48,8 +43,8 @@ export default function AccountBalances({ className = "" }: { className?: string
   const trustline = useUsdcTrustline();
 
   const [usdc, setUsdc] = useState<number | null>(null);
-  const [withdrawable, setWithdrawable] = useState(0);
-  const [fees, setFees] = useState(0);
+  const [withdrawable, setWithdrawable] = useState(0n);
+  const [fees, setFees] = useState(0n);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<Action>(null);
   const trustlineGate = evaluateUsdcTrustlineGate({
@@ -64,14 +59,14 @@ export default function AccountBalances({ className = "" }: { className?: string
   const load = useCallback(async () => {
     if (!address) {
       setUsdc(null);
-      setWithdrawable(0);
-      setFees(0);
+      setWithdrawable(0n);
+      setFees(0n);
       setLoadFailed(false);
       return;
     }
     setUsdc(null);
-    setWithdrawable(0);
-    setFees(0);
+    setWithdrawable(0n);
+    setFees(0n);
     setLoadFailed(false);
     try {
       const [balanceUnits, parked, accrued] = await Promise.all([
@@ -161,18 +156,18 @@ export default function AccountBalances({ className = "" }: { className?: string
           <div className={row}>
             <span className={label}>{t("withdrawable")}</span>
             <span className="flex items-center gap-3">
-              <span className={value}>{withdrawable.toFixed(2)} USDC</span>
+              <span className={value}>{formatAtomicUsdc(withdrawable)} USDC</span>
               <button
                 type="button"
                 onClick={() => void run("withdraw")}
-                disabled={withdrawable <= 0 || busy !== null || !trustlineGate.allowed}
+                disabled={withdrawable <= 0n || busy !== null || !trustlineGate.allowed}
                 className="btn-compact-primary px-3 py-1.5 text-[12px] disabled:opacity-40"
               >
                 {busy === "withdraw"
                   ? t("pending")
-                  : withdrawable <= 0
+                  : withdrawable <= 0n
                     ? t("withdrawNone")
-                    : t("withdrawCta", { amount: withdrawable.toFixed(2) })}
+                    : t("withdrawCta", { amount: formatAtomicUsdc(withdrawable) })}
               </button>
             </span>
           </div>
@@ -180,18 +175,18 @@ export default function AccountBalances({ className = "" }: { className?: string
           <div className={row}>
             <span className={label}>{t("accruedFees")}</span>
             <span className="flex items-center gap-3">
-              <span className={value}>{fees.toFixed(2)} USDC</span>
+              <span className={value}>{formatAtomicUsdc(fees)} USDC</span>
               <button
                 type="button"
                 onClick={() => void run("fees")}
-                disabled={fees <= 0 || busy !== null || !trustlineGate.allowed}
+                disabled={fees <= 0n || busy !== null || !trustlineGate.allowed}
                 className="btn-compact-primary px-3 py-1.5 text-[12px] disabled:opacity-40"
               >
                 {busy === "fees"
                   ? t("pending")
-                  : fees <= 0
+                  : fees <= 0n
                     ? t("claimFeesNone")
-                    : t("claimFeesCta", { amount: fees.toFixed(2) })}
+                    : t("claimFeesCta", { amount: formatAtomicUsdc(fees) })}
               </button>
             </span>
           </div>

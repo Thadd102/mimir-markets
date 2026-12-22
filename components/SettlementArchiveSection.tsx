@@ -4,10 +4,10 @@ import { useMemo } from "react";
 import { useTranslations } from "next-intl";
 import { Link } from "@/i18n/navigation";
 import { PlusCircle } from "lucide-react";
-import { getVSChallengerCount, getVSTotalPot, type VSData } from "@/lib/contract";
+import { getVSChallengerCount, getVSTotalPot, getVSTotalPotAtomic, type VSData } from "@/lib/contract";
 import { Button } from "@/components/ui";
 import { BlueprintHeading } from "@/components/BlueprintGrid";
-import { formatUsdcBare } from "@/lib/money";
+import { formatUsdcBare, formatUsdcBareAtomic } from "@/lib/money";
 
 type FeedRow =
   | {
@@ -157,7 +157,12 @@ export default function SettlementArchiveSection({
                         {t("archiveColPool")}
                       </span>
                       <span className="font-display text-lg font-medium tabular-nums text-pv-text sm:text-xl">
-                        {formatUsdcBare(getVSTotalPot(row.vs))}
+                        {(() => {
+                          const atomic = getVSTotalPotAtomic(row.vs);
+                          return atomic
+                            ? formatUsdcBareAtomic(atomic)
+                            : formatUsdcBare(getVSTotalPot(row.vs));
+                        })()}
                         <span className="ml-0.5 text-sm font-normal text-pv-muted">USDC</span>
                       </span>
                     </div>

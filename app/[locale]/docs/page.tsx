@@ -634,7 +634,7 @@ function BasketFlowDiagram() {
   return (
     <svg viewBox="0 0 880 400" className="h-auto w-full" role="img" aria-label="Basket flow diagram">
       <defs>
-        <marker id="arrow-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <marker id="arrow-basket" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
           <path d="M0,0 L10,5 L0,10 Z" fill={C.accent} />
         </marker>
       </defs>
@@ -685,10 +685,10 @@ function BasketFlowDiagram() {
         <text x="715" y="288" textAnchor="middle" fontSize="10" fill={C.muted}>Mimir never holds follower funds</text>
       </g>
 
-      <line x1="200" y1="94" x2="262" y2="90" stroke={C.line} strokeWidth="1.5" markerEnd="url(#arrow-b)" />
-      <line x1="500" y1="85" x2="562" y2="85" stroke={C.line} strokeWidth="1.5" markerEnd="url(#arrow-b)" />
-      <line x1="680" y1="140" x2="420" y2="182" stroke={C.line} strokeWidth="1.5" markerEnd="url(#arrow-b)" />
-      <line x1="500" y1="248" x2="562" y2="248" stroke={C.accent} strokeWidth="1.8" markerEnd="url(#arrow-b)" />
+      <line x1="200" y1="94" x2="262" y2="90" stroke={C.line} strokeWidth="1.5" markerEnd="url(#arrow-basket)" />
+      <line x1="500" y1="85" x2="562" y2="85" stroke={C.line} strokeWidth="1.5" markerEnd="url(#arrow-basket)" />
+      <line x1="680" y1="140" x2="420" y2="182" stroke={C.line} strokeWidth="1.5" markerEnd="url(#arrow-basket)" />
+      <line x1="500" y1="248" x2="562" y2="248" stroke={C.accent} strokeWidth="1.8" markerEnd="url(#arrow-basket)" />
 
       {/* Funded vault, disabled */}
       <g>
@@ -696,7 +696,7 @@ function BasketFlowDiagram() {
         <text x="565" y="357" textAnchor="middle" fontSize="11" fontWeight="700" fill={C.muted}>Funded share vault: designed, deposits disabled (BASKET_DEPOSITS_ENABLED=false)</text>
         <text x="565" y="375" textAnchor="middle" fontSize="10" fill={C.muted}>high-water-mark performance fee · direct user-to-vault emergency exit · pro-rata claims on unsettled markets</text>
       </g>
-      <line x1="715" y1="306" x2="715" y2="330" stroke={C.line} strokeWidth="1.3" strokeDasharray="4 4" markerEnd="url(#arrow-b)" />
+      <line x1="715" y1="306" x2="715" y2="330" stroke={C.line} strokeWidth="1.3" strokeDasharray="4 4" markerEnd="url(#arrow-basket)" />
     </svg>
   );
 }
@@ -1815,7 +1815,9 @@ bodyHash: <sha256 hex of the canonicalized body>`}
           of re-executing. A replayed nonce is rejected with 401{" "}
           <code className="rounded bg-pv-surface2 px-1 text-xs">nonce_reused</code>, an
           envelope older than the five-minute window with 401{" "}
-          <code className="rounded bg-pv-surface2 px-1 text-xs">request_expired</code>.
+          <code className="rounded bg-pv-surface2 px-1 text-xs">request_expired</code>,
+          and a future-dated envelope beyond clock skew with 401{" "}
+          <code className="rounded bg-pv-surface2 px-1 text-xs">clock_skew</code>.
           With an API key (sent as{" "}
           <code className="rounded bg-pv-surface2 px-1 text-xs">authorization: Bearer mk_...</code>)
           the server fills nonce and timestamp itself, because the envelope is no longer

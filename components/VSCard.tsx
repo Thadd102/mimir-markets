@@ -6,6 +6,7 @@ import { Link } from "@/i18n/navigation";
 import {
   getVSChallengerCount,
   getVSTotalPot,
+  getVSTotalPotAtomic,
   isVSJoinable,
   type VSData,
 } from "@/lib/contract";
@@ -14,6 +15,7 @@ import { toCanonicalMode } from "@/lib/market-modes";
 import { poolBalance } from "@/lib/payout";
 import { assessUnderdog } from "@/lib/underdog";
 import { usdcToUnits } from "@/lib/usdc";
+import { formatUsdcAtomic, formatUsdcBareAtomic } from "@/lib/money";
 import VSStrip from "./ui/VSStrip";
 
 interface VSCardProps {
@@ -48,6 +50,7 @@ export default function VSCard({
   const catInfo = getCategoryInfo(vs.category);
   const isOpen = vs.opponent === ZERO_ADDRESS;
   const pool = getVSTotalPot(vs);
+  const poolAtomic = getVSTotalPotAtomic(vs);
   const isJoinable = isVSJoinable(vs);
   const challengerCount = getVSChallengerCount(vs);
   const maxChallengers =
@@ -145,7 +148,7 @@ export default function VSCard({
                 <span className={vsCardPillClass}>{tCat(catInfo.id)}</span>
               ))}
             <span className="font-mono text-[13px] font-bold text-pv-gold">
-              {pool} USDC
+              {poolAtomic ? formatUsdcAtomic(poolAtomic) : `${pool} USDC`}
             </span>
           </div>
         </div>
@@ -168,15 +171,21 @@ export default function VSCard({
             <div className="grid grid-cols-3 divide-x divide-pv-ink/[0.07]">
               <div className="min-w-0 px-2.5 py-2">
                 <div className="truncate text-[9px] font-bold uppercase tracking-[0.12em] text-pv-muted">{t("creatorPool")}</div>
-                <div className="mt-1 truncate font-mono text-xs font-bold tabular-nums text-pv-cyan">{formatAmount(creatorPool)}</div>
+                <div className="mt-1 truncate font-mono text-xs font-bold tabular-nums text-pv-cyan">
+                  {formatUsdcBareAtomic(vs.creator_stake_atomic ?? usdcToUnits(creatorPool))}
+                </div>
               </div>
               <div className="min-w-0 px-2.5 py-2">
                 <div className="truncate text-[9px] font-bold uppercase tracking-[0.12em] text-pv-muted">{t("challengerPool")}</div>
-                <div className="mt-1 truncate font-mono text-xs font-bold tabular-nums text-pv-fuch">{formatAmount(challengerPool)}</div>
+                <div className="mt-1 truncate font-mono text-xs font-bold tabular-nums text-pv-fuch">
+                  {formatUsdcBareAtomic(vs.total_challenger_stake_atomic ?? usdcToUnits(challengerPool))}
+                </div>
               </div>
               <div className="min-w-0 px-2.5 py-2">
                 <div className="truncate text-[9px] font-bold uppercase tracking-[0.12em] text-pv-muted">{t("totalPot")}</div>
-                <div className="mt-1 truncate font-mono text-xs font-bold tabular-nums text-pv-gold">{formatAmount(pool)}</div>
+                <div className="mt-1 truncate font-mono text-xs font-bold tabular-nums text-pv-gold">
+                  {poolAtomic ? formatUsdcBareAtomic(poolAtomic) : formatAmount(pool)}
+                </div>
               </div>
             </div>
             <div className="border-t border-pv-ink/[0.07] px-2.5 py-2">

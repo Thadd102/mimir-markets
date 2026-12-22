@@ -84,7 +84,7 @@ function ipv4ToParts(host: string): number[] | null {
   return parts.every((n) => n >= 0 && n <= 255) ? parts : null;
 }
 
-/** True for loopback, private, link-local, CGNAT, multicast and reserved space. */
+/** True for loopback, private, link-local, CGNAT, benchmarking, multicast and reserved space. */
 export function isPrivateIpv4(host: string): boolean {
   const parts = ipv4ToParts(host);
   if (!parts) return false;
@@ -97,19 +97,89 @@ export function isPrivateIpv4(host: string): boolean {
   if (a === 192 && b === 168) return true; // private
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
   if (a === 192 && b === 0) return true; // IETF protocol assignments
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking (RFC 2544) 198.18.0.0/15
   if (a >= 224) return true; // multicast + reserved
   return false;
 }
 
-/** True for IPv6 loopback, link-local, unique-local and IPv4-mapped privates. */
+function parseIpv6Hextets(host: string): number[] | null {
+  let normalized = host.toLowerCase().replace(/^\[|\]$/g, "");
+  const zoneIndex = normalized.indexOf("%");
+  if (zoneIndex !== -1) {
+    normalized = normalized.slice(0, zoneIndex);
+  }
+  if (!normalized.includes(":")) return null;
+
+  // Convert trailing dotted-quad IPv4 (e.g. ::ffff:127.0.0.1, 64:ff9b::10.0.0.1)
+  // into two 16-bit hex groups before expanding "::".
+  if (normalized.includes(".")) {
+    const lastColon = normalized.lastIndexOf(":");
+    const ipv4Parts = ipv4ToParts(normalized.slice(lastColon + 1));
+    if (!ipv4Parts) return null;
+    const hi = ((ipv4Parts[0] << 8) | ipv4Parts[1]).toString(16);
+    const lo = ((ipv4Parts[2] << 8) | ipv4Parts[3]).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const doubleColonParts = normalized.split("::");
+  if (doubleColonParts.length > 2) return null;
+
+  let groups: string[];
+  if (doubleColonParts.length === 2) {
+    const left = doubleColonParts[0] ? doubleColonParts[0].split(":") : [];
+    const right = doubleColonParts[1] ? doubleColonParts[1].split(":") : [];
+    const missing = 8 - left.length - right.length;
+    if (missing < 1) return null;
+    groups = [...left, ...Array<string>(missing).fill("0"), ...right];
+  } else {
+    groups = normalized.split(":");
+    if (groups.length !== 8) return null;
+  }
+
+  const hextets: number[] = [];
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+    hextets.push(Number.parseInt(group, 16));
+  }
+  return hextets;
+}
+
+function hextetsToIpv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
+/**
+ * True for IPv6 loopback, unspecified, link-local, unique-local, multicast,
+ * NAT64 well-known prefix (64:ff9b::/96), IPv4-mapped privates (dotted or hex),
+ * and 6to4 (2002::/16) with private embedded IPv4.
+ */
 export function isPrivateIpv6(host: string): boolean {
-  const normalized = host.toLowerCase().replace(/^\[|\]$/g, "");
-  if (normalized === "::1" || normalized === "::") return true;
-  if (/^fe[89ab][0-9a-f]:/.test(normalized)) return true; // link-local fe80::/10
-  if (/^f[cd][0-9a-f]{2}:/.test(normalized)) return true; // unique-local fc00::/7
-  // IPv4-mapped, e.g. ::ffff:127.0.0.1
-  const mapped = /::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(normalized);
-  if (mapped) return isPrivateIpv4(mapped[1]);
+  const hextets = parseIpv6Hextets(host);
+  if (!hextets) return false;
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = hextets;
+
+  // Unspecified (::) and loopback (::1)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0 && h6 === 0 && (h7 === 0 || h7 === 1)) {
+    return true;
+  }
+  // Link-local fe80::/10
+  if ((h0 & 0xffc0) === 0xfe80) return true;
+  // Unique-local fc00::/7
+  if ((h0 & 0xfe00) === 0xfc00) return true;
+  // Multicast ff00::/8
+  if ((h0 & 0xff00) === 0xff00) return true;
+  // IPv4-mapped ::ffff:0:0/96 (both dotted ::ffff:127.0.0.1 and hex ::ffff:7f00:1)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0xffff) {
+    return isPrivateIpv4(hextetsToIpv4(h6, h7));
+  }
+  // NAT64 well-known prefix 64:ff9b::/96
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    return true;
+  }
+  // 6to4 2002::/16 with embedded IPv4 in bits 16..47 (h1, h2)
+  if (h0 === 0x2002) {
+    return isPrivateIpv4(hextetsToIpv4(h1, h2));
+  }
   return false;
 }
 

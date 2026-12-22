@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { buildCopyExecutionDryRun, type CopyDryRunContext } from "@/lib/copy-execution-dry-run";
 import { validateCopyPermission, type CopyPermission, type CopySignal } from "@/lib/copy-trading";
+import { clientIpFrom } from "@/lib/api/origin";
 import { authorizeRequest } from "@/lib/api/policy";
 
 export const dynamic = "force-dynamic";
@@ -15,6 +16,25 @@ const strings = (value: unknown, limit: number): value is string[] =>
 const numbers = (value: unknown, limit: number): value is number[] =>
   Array.isArray(value) && value.length <= limit && value.every((item) => Number.isSafeInteger(item) && item >= 0);
 const amount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+// Lifecycle reasons that are permanent for the policy (no retry will help).
+const PERMANENT_REASONS = new Set(["revoked"]);
+
+function lifecycleResponse(
+  permission: CopyPermission,
+  now: number,
+): { reasonCode: string; retryable: boolean; effectiveAt: number | null } | null {
+  if (permission.status === "revoked") {
+    return { reasonCode: "permission_revoked", retryable: false, effectiveAt: null };
+  }
+  if (permission.expiresAt <= now) {
+    return { reasonCode: "permission_expired", retryable: false, effectiveAt: permission.expiresAt };
+  }
+  if (permission.status === "paused") {
+    return { reasonCode: "permission_paused", retryable: true, effectiveAt: null };
+  }
+  return null;
+}
 
 // Timeline entries reference identifiers only. Signing seeds, agent reasoning
 // and other private fields are never copied into the response.
@@ -104,7 +124,7 @@ function parsePreviewInput(value: unknown, now: number): {
 export async function POST(req: Request): Promise<Response> {
   const gate = await authorizeRequest("public_read", {
     route: "/api/copy/preview",
-    ip: req.headers.get("x-real-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? undefined,
+    ip: clientIpFrom(req.headers),
   });
   if (!gate.allowed) return Response.json({ error: gate.error }, { status: 429, headers: { "cache-control": "no-store" } });
   let input: unknown;
@@ -128,6 +148,23 @@ export async function POST(req: Request): Promise<Response> {
   const now = Date.now();
   const parsed = parsePreviewInput(input, now);
   if (!parsed) return Response.json({ error: "invalid copy preview input" }, { status: 400 });
+
+  const lifecycle = lifecycleResponse(parsed.permission, now);
+  if (lifecycle) {
+    return Response.json(
+      {
+        allowed: false,
+        // `reason` matches the dry-run response shape; `reasonCode` is kept for #1054 callers.
+        reason: lifecycle.reasonCode,
+        reasonCode: lifecycle.reasonCode,
+        retryable: lifecycle.retryable,
+        effectiveAt: lifecycle.effectiveAt,
+        permissionStatus: parsed.permission.status,
+      },
+      { status: 200, headers: { "cache-control": "no-store" } },
+    );
+  }
+
   const result = buildCopyExecutionDryRun(parsed);
   return Response.json(
     { ...result, timeline: buildTimeline(parsed.permission, parsed.signal, result) },

@@ -5,10 +5,10 @@ import {
   FEE_SCHEDULE, MAX_TOTAL_FEE_BPS, scheduleTotalBps, splitAttributedFees,
 } from "../../lib/fees";
 
-const PLATFORM = "0x1111111111111111111111111111111111111111";
-const AGENT_OWNER = "0x2222222222222222222222222222222222222222";
-const BASKET_CREATOR = "0x3333333333333333333333333333333333333333";
-const TRADER = "0x4444444444444444444444444444444444444444";
+const PLATFORM = "GB7RICBT3KM36Z5VDUFC63BYHTVZXM6IQZMWJ3LRNSM5RM63TRTJARRK";
+const AGENT_OWNER = "CADQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQP5KR";
+const BASKET_CREATOR = "GCIXSDPXXIJSLEVZSYFCZRNOD6GBFIFKNTEI6X2HC6LE65KUVYMGU4X5";
+const TRADER = "GDYJ7GZ4WDGYFE6R3HFBUK2GYMFIFP3JHFYSYAME6XISG5BEKZDJVGHN";
 
 const USDC = (n: number) => BigInt(Math.round(n * 1_000_000));
 
@@ -85,18 +85,13 @@ test("your own agent inside your own basket waives both legs", () => {
   assert.equal(result.totalFeeUnits, USDC(0.5));
 });
 
-test("the waiver matches addresses exactly, because StrKeys are case-sensitive", () => {
-  // Stellar addresses are base32 StrKeys, not case-insensitive hex: changing the
-  // case produces a DIFFERENT (and invalid) address. The EVM version of this test
-  // asserted the opposite, because a checksummed `0x…` address really was the same
-  // address. Folding case here would waive a fee for someone who is not the earner.
-  const result = split({ earner: AGENT_OWNER.toUpperCase(), basketCreatorRecipient: null });
-  assert.equal(result.waived.includes("agent_owner"), false, "a different string is a different address");
-  assert.ok(result.agentOwnerFeeUnits > 0n, "the agent owner leg is still charged");
+test("fee recipient matching preserves exact StrKey values and trims padding", () => {
+  const differentEarner = split({ earner: TRADER, basketCreatorRecipient: null });
+  assert.equal(differentEarner.waived.includes("agent_owner"), false);
+  assert.ok(differentEarner.agentOwnerFeeUnits > 0n);
 
-  // Padding is not part of an address, so it is still trimmed away.
   const padded = split({ earner: ` ${AGENT_OWNER} `, basketCreatorRecipient: null });
-  assert.equal(padded.agentOwnerFeeUnits, 0n, "surrounding whitespace is not an address difference");
+  assert.equal(padded.agentOwnerFeeUnits, 0n, "surrounding whitespace is trimmed before matching");
 });
 
 test("a refund is returned whole, with no fee on any leg", () => {
@@ -141,17 +136,20 @@ test("fees can never exceed the profit they are charged on", () => {
   }
 });
 
-test("the zero address counts as no recipient, not as a recipient of nothing", () => {
-  // It is what the contract stores for an unattributed market and what an unset
-  // env resolves to. Charging a fee payable to nobody would take money off a
-  // winner and burn it.
-  const result = split({
-    agentOwnerRecipient: "0x0000000000000000000000000000000000000000",
-    basketCreatorRecipient: "0x0000000000000000000000000000000000000000",
-  });
-  assert.equal(result.agentOwnerFeeUnits, 0n);
-  assert.equal(result.basketCreatorFeeUnits, 0n);
-  assert.equal(result.totalFeeUnits, USDC(0.5), "only the platform leg remains");
-  // Not a waiver: nobody was owed it, so nobody had it waived.
-  assert.deepEqual(result.waived, []);
+test("EVM, lowercase, and malformed values are not fee recipients", () => {
+  for (const invalidRecipient of [
+    "",
+    "0x0000000000000000000000000000000000000000",
+    AGENT_OWNER.toLowerCase(),
+    "G" + "A".repeat(54),
+  ]) {
+    const result = split({
+      agentOwnerRecipient: invalidRecipient,
+      basketCreatorRecipient: invalidRecipient,
+    });
+    assert.equal(result.agentOwnerFeeUnits, 0n);
+    assert.equal(result.basketCreatorFeeUnits, 0n);
+    assert.equal(result.totalFeeUnits, USDC(0.5), "only the valid platform leg remains");
+    assert.deepEqual(result.waived, []);
+  }
 });

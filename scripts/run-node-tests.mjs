@@ -35,6 +35,17 @@ const SAFE_ENV_KEYS = [
 ];
 
 const DATABASE_ENV_KEYS = ["DATABASE_URL", "TURSO_DATABASE_URL"];
+const IGNORED_ORPHAN_SCAN_DIRS = new Set([
+  ".cache",
+  ".git",
+  ".next",
+  "coverage",
+  "dist",
+  "node_modules",
+  "out",
+  "target",
+]);
+const ORPHAN_TEST_FILE_PATTERN = /\.test\.tsx?$/;
 
 // Path defaults are relative to the repository. A null path leaves the choice to the runner.
 const FLAGS = [
@@ -196,6 +207,49 @@ export function discoverTestFiles(root = ROOT) {
     .filter((name) => name.endsWith(".test.ts"))
     .sort((a, b) => a.localeCompare(b))
     .map((name) => path.join("tests", "node", name));
+}
+
+/**
+ * Find any `*.test.ts` or `*.test.tsx` files located outside `tests/node/`.
+ * Returns sorted POSIX-style relative paths.
+ */
+export function findOrphanedTestFiles(root = ROOT) {
+  const resolvedRoot = path.resolve(root);
+  const runnerDir = path.join(resolvedRoot, "tests", "node");
+  const orphaned = [];
+
+  function walk(currentDir) {
+    if (!existsSync(currentDir)) return;
+    let entries;
+    try {
+      entries = readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (IGNORED_ORPHAN_SCAN_DIRS.has(entry.name)) continue;
+        if (fullPath === runnerDir) continue;
+        walk(fullPath);
+      } else if (entry.isFile() && ORPHAN_TEST_FILE_PATTERN.test(entry.name)) {
+        orphaned.push(path.relative(resolvedRoot, fullPath).split(path.sep).join("/"));
+      }
+    }
+  }
+
+  walk(resolvedRoot);
+  return orphaned.sort((a, b) => a.localeCompare(b));
+}
+
+export function assertNoOrphanedTestFiles(root = ROOT) {
+  const orphaned = findOrphanedTestFiles(root);
+  if (orphaned.length > 0) {
+    fail(
+      `Found orphaned test file(s) outside tests/node/:\n${orphaned.map((file) => `  - ${file}`).join("\n")}\nMove them into tests/node/ so they are executed by the Node test runner.`,
+    );
+  }
 }
 
 /**
@@ -371,6 +425,8 @@ export function runNodeTests({
   if (!satisfies(nodeVersion, engines.node)) {
     fail(`Detected Node.js ${nodeVersion}. This project requires ${engines.node}. Run nvm use in the repository root and retry.`);
   }
+
+  assertNoOrphanedTestFiles(root);
 
   const allFiles = discoverTestFiles(root);
   const filters = options.filters;

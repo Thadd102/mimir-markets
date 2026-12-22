@@ -10,7 +10,10 @@ Each event name has an allowlist in `EVENT_PROPERTY_SCHEMA`. Add a property ther
 add positive, negative, and regression coverage in `tests/node/analytics.test.ts`.
 Unknown, mistyped, non-finite, secret-shaped, overlong, or structurally excessive
 values are dropped before serialization. Payloads over `MAX_EVENT_PAYLOAD_BYTES` (64 KiB)
-are silently dropped (204) at ingest, and client properties are trimmed to `MAX_PROPERTIES`
+are silently dropped (204) at ingest, whether or not `Content-Length` is sent: the body
+stream is read incrementally and cancelled once it passes the cap. Ingest is also rate-limited
+per IP (`ANALYTICS_INGEST_RULES`: 60/min per IP, 600/min for the route; over-limit requests
+get the same 204), after the Do Not Track / GPC opt-out check, and client properties are trimmed to `MAX_PROPERTIES`
 (64), `MAX_STRING_LENGTH` (200), and `MAX_DEPTH` (5) before capture. Raw Stellar
 identities and secret seeds are never analytics properties. The sole address exception
 is the public top-level `contract` C-strkey.

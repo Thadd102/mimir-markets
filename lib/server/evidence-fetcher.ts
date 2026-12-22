@@ -13,13 +13,17 @@
  *      to Jina Reader (https://r.jina.ai/URL) which renders the page via a
  *      managed browser farm and returns markdown.
  *
+ * Every body read on the direct, x402-paid and Jina paths is capped at
+ * MAX_RESPONSE_BYTES (512 KiB); oversize throws EvidenceFetchError with
+ * kind "too_large" and never falls back to another fetcher.
+ *
  * The returned snapshot's `fetcher` field tells callers where the text came
  * from so they can adjust trust (e.g. oracle downgrades confidence when the
  * evidence came via Jina rather than a structured API).
  */
 
 import { checkRedirectHopPolicy, domainPolicyFromEnv } from "@/lib/research/ssrf";
-import { validateHop } from "@/lib/research/gateway";
+import { MAX_RESPONSE_BYTES, validateHop } from "@/lib/research/gateway";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_CHARS = 14_000;
@@ -70,11 +74,57 @@ export interface EvidenceSnapshot {
   payment?: EvidencePayment;
 }
 
+export type EvidenceFetchErrorKind = "too_large";
+
 export class EvidenceFetchError extends Error {
-  constructor(message: string, readonly statusCode?: number) {
+  constructor(
+    message: string,
+    readonly statusCode?: number,
+    readonly kind?: EvidenceFetchErrorKind,
+  ) {
     super(message);
     this.name = "EvidenceFetchError";
   }
+}
+
+function tooLargeError(limit: number): EvidenceFetchError {
+  return new EvidenceFetchError(
+    `Source response exceeded the ${limit}-byte limit (too_large)`,
+    undefined,
+    "too_large",
+  );
+}
+
+/**
+ * Read a response body with a hard byte cap. Counts real bytes as chunks
+ * arrive; Content-Length is only an early hint, never trusted. On overflow it
+ * cancels the stream and throws a typed too_large error. Never truncates.
+ */
+async function readBodyCapped(
+  response: Response,
+  limit: number = MAX_RESPONSE_BYTES,
+): Promise<string> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel().catch(() => {});
+    throw tooLargeError(limit);
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return ""; // null body = empty response
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      throw tooLargeError(limit);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
 }
 
 export interface FetchEvidenceOptions {
@@ -82,7 +132,11 @@ export interface FetchEvidenceOptions {
   maxChars?: number;
   /** Custom User-Agent for direct fetches. */
   userAgent?: string;
-  /** Total request timeout in ms. Defaults to 15s. */
+  /**
+   * Total request timeout in ms, shared across the initial request and every
+   * redirect hop. Defaults to 15s. A slow redirect chain cannot extend this by
+   * spending a fresh timeout per hop.
+   */
   timeoutMs?: number;
   /** When true, skip the Jina fallback and let direct failures bubble up. */
   disableJinaFallback?: boolean;
@@ -110,6 +164,9 @@ export async function fetchEvidence(
     throw new EvidenceFetchError("Unsupported URL protocol");
   }
 
+  const totalTimeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + totalTimeoutMs;
+
   // SSRF guard. The URL reaching here is attacker-chosen in both callers: a claim's
   // resolutionUrl is whatever the creator wrote on chain, and the draft route takes
   // one straight from a request body. Without this the oracle — the process holding
@@ -120,15 +177,21 @@ export async function fetchEvidence(
     throw new EvidenceFetchError(`Refused to fetch this URL (${hop.reason})`);
   }
 
+  // Keep one overall deadline for the whole fetch: subtract the time already spent
+  // on validation so redirect hops (and the Jina fallback) share the same budget
+  // instead of each getting a fresh full timeout.
+  const remainingTimeoutMs = Math.max(0, deadline - Date.now());
+  const optsWithDeadline: FetchEvidenceOptions = { ...opts, timeoutMs: remainingTimeoutMs };
+
   const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
 
   if (host === "coingecko.com") {
-    const snap = await fetchCoinGeckoSnapshot(parsed, opts);
+    const snap = await fetchCoinGeckoSnapshot(parsed, optsWithDeadline);
     if (snap) return snap;
     // Fall through if the URL didn't match a known CoinGecko shape.
   }
 
-  return fetchGenericSnapshot(parsed, opts);
+  return fetchGenericSnapshot(parsed, optsWithDeadline);
 }
 
 // ── Generic path: direct fetch, then Jina fallback ────────────────────────
@@ -191,6 +254,45 @@ function isRedirect(status: number): boolean {
 /** A public host that 302s to 169.254.169.254 defeats an entry-only check. */
 const MAX_REDIRECTS = 5;
 
+async function fetchWithSharedDeadline(
+  target: string,
+  args: { userAgent: string },
+  signal: AbortSignal,
+): Promise<Response> {
+  // Race the fetch against the shared deadline so a transport that ignores the
+  // abort signal cannot outlive the overall timeout.
+  if (signal.aborted) {
+    throw new DOMException("The operation was aborted.", "AbortError");
+  }
+  const init: RequestInit = {
+    method: "GET",
+    headers: {
+      "User-Agent": args.userAgent,
+      Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.8",
+    },
+    cache: "no-store",
+    // Manual, so every hop is validated the way the first one was. `follow`
+    // would let the redirect chain reach an address the guard just refused.
+    redirect: "manual",
+    signal,
+  };
+  return new Promise<Response>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("The operation was aborted.", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    fetch(target, init).then(
+      (res) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(res);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function tryDirectFetch(
   url: URL,
   args: { timeoutMs: number; userAgent: string },
@@ -199,20 +301,18 @@ async function tryDirectFetch(
   const visitedUrls = new Set<string>([finalUrl.toLowerCase()]);
   const policy = domainPolicyFromEnv();
 
+  // One overall deadline for the initial request AND every redirect hop. A
+  // fresh per-hop timeout would let a slow chain run up to (hops + 1) * timeoutMs.
+  const controller = new AbortController();
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  if (args.timeoutMs <= 0) {
+    controller.abort();
+  } else {
+    deadlineTimer = setTimeout(() => controller.abort(), args.timeoutMs);
+  }
+
   try {
-    let response = await fetch(finalUrl, {
-      method: "GET",
-      headers: {
-        "User-Agent": args.userAgent,
-        Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.8",
-      },
-      cache: "no-store",
-      // Manual, so every hop is validated the way the first one was. `follow`
-      // would let the redirect chain reach an address the guard just refused.
-      redirect: "manual",
-      signal: AbortSignal.timeout(args.timeoutMs),
-    });
+    let response = await fetchWithSharedDeadline(finalUrl, { userAgent: args.userAgent }, controller.signal);
 
     for (let hops = 0; isRedirect(response.status) && hops < MAX_REDIRECTS; hops++) {
       const location = response.headers.get("location");
@@ -243,17 +343,7 @@ async function tryDirectFetch(
         return { ok: false, body: "", finalUrl, statusCode: response.status };
       }
       finalUrl = next.toString();
-      response = await fetch(finalUrl, {
-        method: "GET",
-        headers: {
-          "User-Agent": args.userAgent,
-          Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
-          "Accept-Language": "en-US,en;q=0.8",
-        },
-        cache: "no-store",
-        redirect: "manual",
-        signal: AbortSignal.timeout(args.timeoutMs),
-      });
+      response = await fetchWithSharedDeadline(finalUrl, { userAgent: args.userAgent }, controller.signal);
     }
 
     if (isRedirect(response.status)) {
@@ -270,10 +360,13 @@ async function tryDirectFetch(
       return { ok: false, body: "", finalUrl: response.url || finalUrl, statusCode: response.status };
     }
 
-    const body = await response.text();
+    const body = await readBodyCapped(response);
     return { ok: true, body, finalUrl: response.url || finalUrl, statusCode: response.status };
-  } catch {
+  } catch (err) {
+    if (err instanceof EvidenceFetchError && err.kind === "too_large") throw err;
     return { ok: false, body: "", finalUrl };
+  } finally {
+    if (deadlineTimer) clearTimeout(deadlineTimer);
   }
 }
 
@@ -294,7 +387,7 @@ async function fetchViaHttp402(
   }
   if (!paid.response.ok) return null;
 
-  const raw = await paid.response.text();
+  const raw = await readBodyCapped(paid.response);
   const contentType = paid.response.headers.get("content-type") || "";
   const text = (/(html|xml)/i.test(contentType) ? stripHtml(raw) : raw)
     .trim()
@@ -340,7 +433,7 @@ async function fetchViaJina(
     );
   }
 
-  const raw = await response.text();
+  const raw = await readBodyCapped(response);
   // Jina returns markdown; first non-empty heading line is a decent title.
   const title = extractJinaTitle(raw);
   const text = raw.replace(/\s+\n/g, "\n").trim().slice(0, args.maxChars);

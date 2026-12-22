@@ -172,7 +172,9 @@ export const FEATURES = [
   // so an operator can see it in the feature list and confirm it is always on.
   // Turning it OFF (MIMIR_FEATURE_NONCE_PERSISTENCE=0) reverts to the pre-migration
   // in-process-only nonce store, which loses replay protection on restart and across
-  // instances. Only disable in an isolated local dev environment.
+  // instances. Only disable in an isolated local dev environment. While ON, a
+  // configured DB insert failure fails CLOSED (retryable 503 upstream_unavailable)
+  // instead of falling back to the evictable in-process cache.
   "nonce_persistence",
 ] as const;
 export type Feature = (typeof FEATURES)[number];

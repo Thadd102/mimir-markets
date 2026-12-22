@@ -45,6 +45,7 @@ The settlement pipeline spans the following modules:
 | **Confidence Tiers** | `lib/oracle/confidence-tiers.ts` | Pure confidence tier thresholds (HIGH ≥ 80, MEDIUM 60–79 with `[CONTESTED]`, LOW < 60 refund) and non-API confidence capping at 75. |
 | **Unresolvable Policy** | `lib/oracle/unresolvable-policy.ts` | Explicit outcome determination (`firm`, `contested`, `draw`, `refund` with typed reasons). |
 | **Settlement Retry** | `lib/settlement-retry.ts` | Pure error classification (`malformed`, `stale`, `duplicate`, `cancelled`, `paused`, `dependency-failure`) and exponential backoff retry. |
+| **Oracle Retry Budget** | `agents/oracle/retry-budget.ts` | Per-claim bounded retry budget for evidence acquisition, isolated from transaction reconciliation retries. |
 | **Policy Comparison** | `lib/oracle/policy-comparison.ts` | Pure replay of one captured-evidence fixture under two oracle policies; emits deterministic differences only. |
 | **Policy Compare CLI** | `scripts/oracle-policy-compare.ts` | Credential-free `npm run oracle:compare` wrapper over the comparison module. |
 | **Soroban Contract** | `contracts-soroban/mimir-market` | On-chain state transition to `resolved`, winner recording, and escrowing challenger payouts for pull-based redemption. |
@@ -171,6 +172,7 @@ The worker loop in `agents/oracle/index.ts:830` polls every `ORACLE_POLL_INTERVA
 - **Pre-Settlement Pause Check:** If `isPaused("oracle_settlement")` (`MIMIR_PAUSE_ORACLE_SETTLEMENT=1` or `MIMIR_PAUSE_ALL=1`), the loop clears the `expiredActive` queue immediately. No LLM queries, evidence purchases, or transactions occur.
 - **Deadline Sorting:** `expiredActive` claims are sorted in ascending order of deadline (`a.deadline - b.deadline`) so older expired claims settle first.
 - **Inter-Settlement Delay:** After resolving a claim, the loop waits `ORACLE_SETTLEMENT_DELAY_MS` (default `900000` ms / 15 minutes) before proceeding to the next claim to avoid transaction congestion.
+- **Per-Claim Retry Budget:** Evidence acquisition and evaluation for one claim are retried at most `ORACLE_CLAIM_MAX_ATTEMPTS` times across polls (default `3`), spaced by `ORACLE_CLAIM_RETRY_BACKOFF_MS` (default `0`). Once exhausted the claim is parked so it cannot monopolize a cycle. Settlement transaction reconciliation has its own budget.
 - **Per-Claim Retry Budget:** Before processing each claim, the loop consults the per-claim retry budget (`agents/oracle/retry-budget.ts`). A claim whose evidence-acquisition budget is exhausted is skipped for the remainder of the cycle so a single failing claim cannot monopolize the worker. The budget is reset when the claim is observed resolved, cancelled, or when the worker restarts.
 
 ### 2. Pre-Settlement Lifecycle Guards
@@ -185,9 +187,10 @@ Before any computation or network requests, `settle(claim)` runs lightweight san
 - **Evidence Spending Budget:** If `PAY_EVIDENCE !== "0"`, the oracle calculates an evidence budget based on `EVIDENCE_POOL_BPS` (default `50` bps = 0.5% of total pot), bounded between `EVIDENCE_MIN_USDC` (default `0.001` USDC) and `EVIDENCE_MAX_USDC` (default `0.05` USDC).
 - **Host Routing:**
   - `coingecko.com`: Handled by `fetchCoinGeckoSnapshot` (`fetcher: "coingecko-api"`).
-  - General URLs: `tryDirectFetch` attempts direct HTTP GET (following max 5 redirects with manual hop validation).
+  - General URLs: `tryDirectFetch` attempts direct HTTP GET (following max 5 redirects with manual hop validation and one shared deadline across all hops).
   - HTTP 402 Payment Required: If a source requires payment and `paidFetch` is provided, `fetchViaHttp402` pays with a budgeted USDC transfer (`fetcher: "bot-paid"`).
   - Cloudflare / Scraped Fallback: If blocked by bot protection or if content is under 200 characters, falls back to Jina Reader (`https://r.jina.ai/URL`) (`fetcher: "jina"`).
+- **Response Size Cap:** every body read on the direct, x402-paid and Jina paths is streamed and capped at `MAX_RESPONSE_BYTES` (512 KiB, the same constant the research gateway uses). Real bytes are counted, so a missing or false `Content-Length` cannot bypass it. Past the cap the download is cancelled and `EvidenceFetchError` with `kind: "too_large"` is thrown; it is not retried through Jina. This is separate from `maxChars` (text kept for the LLM) and the 64 KiB evidence-commitment limit.
 - **Outage Protection:** If evidence retrieval fails, `evidence.failure` is set. The oracle defers the claim to the next poll. **A fetch failure is never converted into an on-chain refund.**
 - **Bounded Evidence Retry Budget:** Evidence acquisition retries are tracked per claim in `agents/oracle/retry-budget.ts` and are strictly separated from transaction reconciliation retries (see [Stage 9](#9-on-chain-submission--bounded-retry)). Each failed evidence acquisition consumes one unit of the claim's budget, bounded by `ORACLE_EVIDENCE_MAX_ATTEMPTS` (default `3`). Once the budget is exhausted, the claim is skipped for the remainder of the worker cycle and re-eligible on the next poll; the budget is not shared across claims, so one failing claim cannot starve others.
 
@@ -196,8 +199,17 @@ Sports markets close betting at match kickoff, meaning the claim deadline is in 
 - **Grace Window Calculation:**
   $$\text{Grace Period} = \max(1, \text{SPORTS\_SETTLE\_GRACE\_HOURS} \times 3600)$$
   Defaults to 12 hours (`SPORTS_SETTLE_GRACE_HOURS`).
+- **Policy Version & Identity:**
+  - Policy identity: `SPORTS_FINALITY_POLICY_ID` (`"sports-finality"`).
+  - Version binding: Each decision binds the policy version to the reviewed evidence timestamp (`evidence.fetchedAt`), formatted as `sports-finality:v1@<timestamp>` (or `sports-finality:v1:g<hours>h@<timestamp>` when customized).
+  - Policy identity remains visible and stable across configuration changes.
+- **Finality Check & Decision Recording:**
+  - The oracle evaluates finality heuristics via `evaluateSportsFinality(claim, evidence.text, now, { evidenceTimestamp })` (or `isSportsEventFinal`):
+    - Records the applied sports finality policy version with each decision.
+    - Emits a typed `SportsFinalityDecision` recording `policyVersion`, `policyId`, `evidenceTimestamp`, `final`, `reason`, and `graceSecs`.
+    - If the match is not definitively finished (`final: false`), settlement is deferred to a future poll.
+    - If $\text{now} > \text{deadline} + \text{grace}$, the grace window has expired (`reason: "grace_window_expired"`). The oracle proceeds with settlement to prevent permanently locked funds during extended data outages.
 - **Finality Check:** While $\text{now} \le \text{deadline} + \text{grace}$, the oracle queries the LLM via `isSportsEventFinal(claim, evidence.text)`:
-  - If the match is not definitively finished (`final: false`), settlement is deferred to a future poll.
   - If $\text{now} > \text{deadline} + \text{grace}$, the grace window has expired. The oracle proceeds with settlement to prevent permanently locked funds during extended data outages.
   - `isSportsEventFinal(claim, evidence, now, graceSecs?)` accepts an explicit grace window in seconds. The worker omits it and uses `SPORTS_SETTLE_GRACE_SECS`; the dry-run comparison passes each policy's window explicitly so the environment cannot change its output. The boundary remains strict: exactly at `deadline + grace` still defers.
 
@@ -303,6 +315,7 @@ The oracle worker emits a decision evidence manifest alongside each settlement d
 |---|---|---|---|
 | Operator pause active | `paused` | Defer without fetching evidence, querying LLM, or signing | None |
 | Evidence URL unreachable / 5xx / timeout | `dependency-failure` | Defer claim to next poll cycle | None |
+| Evidence response > 512 KiB | `dependency-failure` | Fetch aborted at the cap, no Jina fallback; defer claim to next poll cycle | None |
 | Cloudflare bot interstitial | — | Fall back to Jina Reader markdown extraction | None |
 | Sports event in progress (< grace window) | — | Defer claim to subsequent poll cycle | None |
 | Evidence retry budget exhausted for claim | `budget-exhausted` | Skip claim for remainder of worker cycle; re-eligible next poll | None |
@@ -347,29 +360,33 @@ Every environment variable read directly or indirectly by `agents/oracle/index.t
 | `GROQ_API_KEY` | *(optional)* | Groq API key used as fallback LLM provider. |
 | `GROQ_API_KEYS` | *(optional)* | Comma-separated Groq API keys for rotation. |
 | `OPENROUTER_API_KEY` | *(optional)* | OpenRouter API key used as fallback LLM provider. |
-| `ORACLE_POLL_INTERVAL_MS` | `60000` | Worker poll cadence in milliseconds (default 60 seconds). |
-| `ORACLE_LLM_THROTTLE_MS` | `8000` | Minimum milliseconds between consecutive LLM calls to respect free-tier RPM limits. |
-| `ORACLE_SETTLEMENT_DELAY_MS` | `900000` | Cooldown in milliseconds between successive claim settlements in the same poll (default 15 minutes). |
+| `ORACLE_POLL_INTERVAL_MS` | `60000` | Worker poll cadence in milliseconds (integer ≥ 1, default 60 seconds). |
+| `ORACLE_STATE_DIR` | *(unset)* | Directory for the persisted claim-evaluation dedupe store; when unset the store is kept in memory only. |
+| `ORACLE_LLM_THROTTLE_MS` | `8000` | Minimum milliseconds between consecutive LLM calls to respect free-tier RPM limits (integer ≥ 0). |
+| `ORACLE_SETTLEMENT_DELAY_MS` | `900000` | Cooldown in milliseconds between successive claim settlements in the same poll (integer ≥ 0, default 15 minutes). |
 | `AUTO_CHALLENGE` | `0` | Enable oracle auto-challenger role (`1` to enable, default off). |
-| `CHALLENGE_STAKE_USDC` | `2` | Base stake in USDC for auto-challenging mispriced open claims. |
+| `CHALLENGE_STAKE_USDC` | `2` | Base stake in USDC for auto-challenging mispriced open claims (finite number ≥ 0). |
 | `CHALLENGE_CONFIDENCE` | `80` | Minimum confidence score (0–100) required for the oracle to challenge a claim. |
 | `PAY_EVIDENCE` | `1` | Enable x402 paid evidence fetching (`0` to disable). |
-| `EVIDENCE_POOL_BPS` | `50` | Basis points of claim pot allocated to evidence budget (50 bps = 0.5%). |
-| `EVIDENCE_MIN_USDC` | `0.001` | Minimum floor budget in USDC for paid evidence fetching. |
-| `EVIDENCE_MAX_USDC` | `0.05` | Maximum ceiling budget in USDC for paid evidence fetching. |
+| `EVIDENCE_POOL_BPS` | `50` | Basis points of claim pot allocated to evidence budget (integer 0–10000; 50 bps = 0.5%). |
+| `EVIDENCE_MIN_USDC` | `0.001` | Minimum floor budget in USDC for paid evidence fetching (≥ 0; must not exceed `EVIDENCE_MAX_USDC`). |
+| `EVIDENCE_MAX_USDC` | `0.05` | Maximum ceiling budget in USDC for paid evidence fetching (≥ 0; must be ≥ `EVIDENCE_MIN_USDC`). |
 | `SPORTS_SETTLE_GRACE_HOURS` | `12` | Maximum grace period in hours past deadline to wait for sports match finality before settling. |
 | `COUNCIL_SETTLEMENT` | `0` | Enable council-as-jury consensus settlement (`1` to enable, default off). |
 | `MIMIR_BASE_URL` | `http://localhost:3000` | Base URL of Mimir API used by the oracle to buy council votes over x402. |
 | `COUNCIL_QUORUM` | `3` | Minimum decisive votes required for council consensus before falling back to solo verdict. |
-| `COUNCIL_VOTE_CAP_USDC` | `0.005` | Maximum price in USDC the oracle will pay for a single council persona vote. |
+| `COUNCIL_VOTE_CAP_USDC` | `0.005` | Maximum price in USDC the oracle will pay for a single council persona vote (finite number ≥ 0). |
 | `COUNCIL_SELF_RESOLVING` | `0` | Enable sequential self-resolving jury mechanism (`1` to enable; requires `COUNCIL_SETTLEMENT=1`). |
-| `COUNCIL_ALPHA` | `0.25` | Termination probability $\alpha$ per vote after reaching quorum in self-resolving mode. |
+| `COUNCIL_ALPHA` | `0.25` | Termination probability $\alpha$ per vote after reaching quorum in self-resolving mode (0–1). |
 | `COUNCIL_BONUS_USDC` | `0.01` | Total USDC bonus pool allocated to positive cross-entropy scoring jurors (max 1 USDC safety limit). |
+| `ORACLE_CLAIM_MAX_ATTEMPTS` | `3` | Maximum evidence/evaluation attempts per unresolved claim before parking (integer ≥ 1). |
+| `ORACLE_CLAIM_RETRY_BACKOFF_MS` | `0` | Retry backoff in milliseconds between failed claim evidence attempts (integer ≥ 0). |
 | `MIMIR_PAUSE_ORACLE_SETTLEMENT` | `0` | Incident kill switch: pauses oracle settlement when set to `1`. |
 | `MIMIR_PAUSE_ALL` | `0` | Global incident kill switch: pauses all operational write capabilities when set to `1`. |
 | `ORACLE_SETTLEMENT_TX_MAX_ATTEMPTS` | `3` | Maximum transaction submission attempts for dependency/RPC failures (clamped between 1 and 5). |
 | `ORACLE_SETTLEMENT_TX_RETRY_BASE_MS` | `1000` | Initial base backoff delay in milliseconds for settlement retry attempts. |
 | `ORACLE_SETTLEMENT_TX_RETRY_MAX_MS` | `15000` | Maximum backoff delay in milliseconds for settlement retry attempts. |
+| `ORACLE_EVIDENCE_MAX_ATTEMPTS` | `3` | Maximum evidence acquisition attempts per unresolved claim before the per-claim retry budget is exhausted for the cycle (clamped between 1 and 10). Independent of transaction retry knobs. |
 
 ---
 

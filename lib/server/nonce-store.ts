@@ -50,6 +50,16 @@
  * presentation of the same value is refused by the envelope timestamp check
  * (signedAt is ±5 min) BEFORE it ever reaches the nonce store — so there is no
  * window for recycled nonce reuse.
+ *
+ * ── Failure policy (fail closed) ─────────────────────────────────────────────
+ *
+ * When the durable DB is configured and the nonce INSERT throws, the consume
+ * is NOT durable. The request is refused with an "unavailable" outcome so
+ * agent callers can return a retryable error (503 upstream_unavailable). The
+ * in-process cache is NOT primed on that path, and an evicted cache entry
+ * cannot turn a DB outage into an accepted replay. A missing DB (local dev)
+ * and MIMIR_FEATURE_NONCE_PERSISTENCE=0 keep the documented in-process-only
+ * behavior.
  */
 
 import { AGENT_REQUEST_MAX_SKEW_MS } from "@/lib/agents/api";
@@ -102,14 +112,16 @@ function cacheNonce(key: string): void {
 
 // ── DB helpers (lazy-imported to avoid opening a pool in agent workers) ───────
 
+type DbConsumeOutcome = "consumed" | "reused" | "unavailable" | "no_db";
+
 async function tryConsumeInDb(
   agentId: string,
   nonce: string,
   consumedAt: number,
-): Promise<boolean> {
+): Promise<DbConsumeOutcome> {
   try {
     const { isDbConfigured, getDb } = await import("@/lib/db");
-    if (!isDbConfigured()) return true; // no DB: local dev, allow
+    if (!isDbConfigured()) return "no_db"; // no DB: local dev, allow
     const pool = await getDb();
     // Postgres $1 / $2 / $3 — the toPg() helper in db.ts would convert ?,
     // but we import directly here so we use $N directly.
@@ -121,16 +133,16 @@ async function tryConsumeInDb(
        RETURNING nonce`,
       [nonce, agentId, consumedAt, expiresAt],
     );
-    return result.rows.length === 1;
+    return result.rows.length === 1 ? "consumed" : "reused";
   } catch (err) {
-    // Log the error but fail OPEN so a transient DB blip does not take down
-    // every agent request. The in-process cache still provides same-instance
-    // replay protection.
+    // Fail CLOSED: the insert did not become durable, so accepting the request
+    // would rely only on the evictable in-process cache. The caller decides how
+    // to surface the unavailable outcome; the cache is never primed here.
     console.warn(
-      "[nonce-store] DB consume failed, falling back to in-process only:",
+      "[nonce-store] DB consume failed; refusing request:",
       err instanceof Error ? err.message : err,
     );
-    return true;
+    return "unavailable";
   }
 }
 
@@ -159,48 +171,66 @@ async function isConsumedInDb(
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
+export type NonceConsumeResult =
+  | { status: "consumed" }
+  | { status: "reused" }
+  | { status: "unavailable" };
+
 /**
- * Attempt to consume a nonce for an agent.
+ * Attempt to consume a nonce and report WHY it was refused.
  *
- * Returns `true` if this is the first presentation of the nonce within its TTL
- * window, `false` on any replay or expiry.
+ * `reused` is a replay (non-retryable, fresh nonce required). `unavailable`
+ * means the durable store could not record the nonce (retryable dependency
+ * failure). The in-process cache is primed only on `consumed` and `reused`,
+ * never on `unavailable`.
+ */
+export async function consumeNonceDetailed(
+  agentId: string,
+  nonce: string,
+  now = Date.now(),
+): Promise<NonceConsumeResult> {
+  const cacheKey = `${agentId}:${nonce}`;
+
+  // Fast path: same instance, already seen.
+  if (_nonceCache.has(cacheKey)) return { status: "reused" };
+
+  // Operational kill-switch: MIMIR_FEATURE_NONCE_PERSISTENCE=0 reverts to the
+  // in-process-only gate (loses cross-instance / restart protection). Default ON.
+  if (!isFeatureEnabled("nonce_persistence")) {
+    cacheNonce(cacheKey);
+    return { status: "consumed" };
+  }
+
+  // Durable path: DB INSERT ON CONFLICT. This is the atomic gate for
+  // cross-instance replay prevention.
+  const outcome = await tryConsumeInDb(agentId, nonce, now);
+  if (outcome === "unavailable") {
+    return { status: "unavailable" };
+  }
+  if (outcome === "reused") {
+    // Another instance already consumed it; prime the local cache so the next
+    // request on this instance skips the DB.
+    cacheNonce(cacheKey);
+    return { status: "reused" };
+  }
+
+  cacheNonce(cacheKey);
+  return { status: "consumed" };
+}
+
+/**
+ * Boolean compatibility wrapper around {@link consumeNonceDetailed}.
  *
- * Side effects: on success, the nonce is recorded durably in `agent_api_nonces`
- * (if the DB is configured) and in the in-process cache.
- *
- * @param agentId  - Agent ID the envelope claims to be from.
- * @param nonce    - The nonce string from the signed envelope.
- * @param now      - Current timestamp (ms since epoch). Defaults to `Date.now()`.
+ * Returns `true` only when the nonce was durably consumed (or when no DB is
+ * configured / persistence is disabled). Any DB write failure returns `false`
+ * (fail closed) instead of relying on the evictable in-process cache.
  */
 export async function consumeNonce(
   agentId: string,
   nonce: string,
   now = Date.now(),
 ): Promise<boolean> {
-  const cacheKey = `${agentId}:${nonce}`;
-
-  // Fast path: same instance, already seen.
-  if (_nonceCache.has(cacheKey)) return false;
-
-  // Operational kill-switch: MIMIR_FEATURE_NONCE_PERSISTENCE=0 reverts to the
-  // in-process-only gate (loses cross-instance / restart protection). Default ON.
-  if (!isFeatureEnabled("nonce_persistence")) {
-    cacheNonce(cacheKey);
-    return true;
-  }
-
-  // Durable path: DB INSERT ON CONFLICT. This is the atomic gate for
-  // cross-instance replay prevention.
-  const consumed = await tryConsumeInDb(agentId, nonce, now);
-  if (!consumed) {
-    // Another instance already consumed it; prime the local cache so the next
-    // request on this instance skips the DB.
-    cacheNonce(cacheKey);
-    return false;
-  }
-
-  cacheNonce(cacheKey);
-  return true;
+  return (await consumeNonceDetailed(agentId, nonce, now)).status === "consumed";
 }
 
 /**

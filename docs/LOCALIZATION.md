@@ -1,6 +1,6 @@
 # Localization (i18n) workflow
 
-Mimir uses [next-intl](https://next-intl-docs.vercel.app) for locale-prefixed routing (`/en/*`). English is the only **shipped** locale today; the infrastructure is in place to add more.
+Mimir uses [next-intl](https://next-intl-docs.vercel.app) for locale-prefixed routing (`/en/*`, `/es/*`). English (`en`, default) and Spanish (`es`) are the **shipped** locales, with an inline `LanguageSwitcher` in the header (`components/LanguageSwitcher.tsx`) and strict completeness enforcement via `npm run check:locales:strict`.
 
 ---
 

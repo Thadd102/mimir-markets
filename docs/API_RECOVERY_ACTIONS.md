@@ -6,7 +6,7 @@ their OpenAPI v1 error schemas publish the same three allowed strings.
 
 | Value | Meaning | Error codes |
 | --- | --- | --- |
-| `refresh_request` | Construct a fresh request. For signed requests, use a fresh timestamp and nonce, then sign again locally. Preserve the idempotency key for the same logical operation. | `request_expired` |
+| `refresh_request` | Construct a fresh request. For signed requests, use a fresh timestamp and nonce, then sign again locally. Preserve the idempotency key for the same logical operation. | `request_expired`, `clock_skew` |
 | `reconnect_wallet` | Ask the user to reconnect the expected operator wallet and obtain a fresh signature. Reconnecting does not rotate the registered operator or grant authority. | `invalid_signature` |
 | `retry_later` | Wait before another attempt, respecting `Retry-After` and the existing retry delay. A paused agent also needs the operator to resume it. | `agent_paused`, `rate_limited`, `budget_exhausted`, `upstream_unavailable`, `internal_error` |
 
@@ -19,8 +19,10 @@ version are unchanged.
 Recovery actions are advice for clients and interfaces. They do not authorize
 an operation or cause the SDK to retry, reconnect, sign or submit anything.
 `invalid_signature` remains `retryable: false`: replaying the same invalid
-signature cannot succeed. `request_expired` remains retryable with a zero delay
-and no `Retry-After` header, but requires a fresh signed request.
+signature cannot succeed. `request_expired` and `clock_skew` remain retryable
+with a zero delay and no `Retry-After` header, but require a fresh signed request.
+`clock_skew` means the timestamp is too far in the future (client clock ahead);
+`request_expired` means the timestamp is too old.
 
 Clients should continue branching on stable error codes and retryability.
 They should ignore absent or unknown recovery actions while retaining the

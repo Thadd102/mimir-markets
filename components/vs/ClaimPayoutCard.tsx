@@ -33,6 +33,7 @@ import {
   type VSData,
 } from "@/lib/contract";
 import { evaluateParkedPayout } from "@/lib/parked-payout";
+import { formatAtomicUsdc } from "@/lib/usdc";
 import { useWallet } from "@/lib/wallet";
 import { acquireTxLock } from "@/lib/tx-lock";
 import { evaluateUsdcTrustlineGate } from "@/lib/usdcTrustlineGate";
@@ -43,9 +44,9 @@ import {
 import { Button, GlassCard } from "@/components/ui";
 
 interface Quote {
-  gross: number;
-  fee: number;
-  net: number;
+  gross: bigint;
+  fee: bigint;
+  net: bigint;
   claimed: boolean;
 }
 
@@ -86,7 +87,7 @@ export default function ClaimPayoutCard({
   // Parked amount (display USDC) and the withdraw action's lifecycle. The pull
   // is a real transaction, so it moves through the same pending/success/error
   // beats the collect button does.
-  const [withdrawable, setWithdrawable] = useState(0);
+  const [withdrawable, setWithdrawable] = useState(0n);
   const [withdrawPhase, setWithdrawPhase] = useState<"idle" | "pending" | "success" | "error">("idle");
 
   // Only a winning challenger has anything to pull. Checked before the read so a
@@ -110,7 +111,7 @@ export default function ClaimPayoutCard({
         console.warn("[ClaimPayoutCard] parked read failed", err);
       }
     } else {
-      setWithdrawable(0);
+      setWithdrawable(0n);
     }
 
     if (!eligible || !address) {
@@ -245,7 +246,7 @@ export default function ClaimPayoutCard({
         <p className="text-sm text-pv-muted">{t("claimPayoutCollected")}</p>
       </GlassCard>
     );
-  } else if (quote && quote.net > 0) {
+  } else if (quote && quote.net > 0n) {
     claimCard = (
       <GlassCard glass className="!rounded-2xl border border-pv-emerald/35">
         <UsdcTrustlineGate trustline={trustline} className="mb-3" />
@@ -255,8 +256,8 @@ export default function ClaimPayoutCard({
             <p className="mt-1 text-sm text-pv-muted">{t("claimPayoutHint")}</p>
             <p className="mt-1 font-mono text-[11px] uppercase tracking-wider text-pv-muted">
               {t("claimPayoutBreakdown", {
-                gross: quote.gross.toFixed(2),
-                fee: quote.fee.toFixed(2),
+                gross: formatAtomicUsdc(quote.gross),
+                fee: formatAtomicUsdc(quote.fee),
               })}
             </p>
           </div>
@@ -269,7 +270,7 @@ export default function ClaimPayoutCard({
           >
             {busy
               ? t("claimPayoutPending")
-              : t("claimPayoutCta", { net: quote.net.toFixed(2) })}
+              : t("claimPayoutCta", { net: formatAtomicUsdc(quote.net) })}
           </Button>
         </div>
       </GlassCard>
@@ -290,7 +291,7 @@ export default function ClaimPayoutCard({
           <div className="text-sm font-semibold text-pv-text">{t("parkedPayoutTitle")}</div>
           <p className="mt-1 text-sm text-pv-muted">{t("parkedPayoutHint")}</p>
           <p className="mt-1 font-mono text-[11px] uppercase tracking-wider text-pv-muted">
-            {tWallet("withdrawable")}: {parked.amount.toFixed(2)} USDC
+            {tWallet("withdrawable")}: {formatAtomicUsdc(parked.amount)} USDC
           </p>
         </div>
         <Button
@@ -302,7 +303,7 @@ export default function ClaimPayoutCard({
         >
           {withdrawPhase === "pending"
             ? tWallet("pending")
-            : tWallet("withdrawCta", { amount: parked.amount.toFixed(2) })}
+            : tWallet("withdrawCta", { amount: formatAtomicUsdc(parked.amount) })}
         </Button>
       </div>
     </GlassCard>

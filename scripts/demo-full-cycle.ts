@@ -36,7 +36,7 @@ import { evidenceCommitmentHash } from "../lib/evidence-commitment";
 import { callLLM, activeLLMProvider, activeLLMModel } from "../lib/llm";
 import { isVerdict, type Verdict } from "../lib/verdict";
 import { requireMarketContractId } from "../lib/stellar";
-import { USDC_ASSET } from "../lib/usdc";
+import { formatAtomicUsdc, USDC_ASSET } from "../lib/usdc";
 
 const DEADLINE_SECONDS = 150;
 const STAKE_USDC = 2;
@@ -134,12 +134,14 @@ async function main(): Promise<void> {
   // 5. PULL — the settlement step that has no EVM counterpart.
   console.log(`\n[5/5] Oracle pulls its challenger settlement…`);
   const quote = await quoteChallengerPayout(claimId, oracle.address);
-  if (!quote || quote.claimed || quote.net <= 0) {
+  if (!quote || quote.claimed || quote.net <= 0n) {
     console.log(
       `  nothing to pull (${verdict} — the creator side won, or the escrow is already drawn down)`,
     );
   } else {
-    console.log(`  quote: ${quote.gross} gross − ${quote.fee} fee = ${quote.net} USDC`);
+    console.log(
+      `  quote: ${formatAtomicUsdc(quote.gross)} gross − ${formatAtomicUsdc(quote.fee)} fee = ${formatAtomicUsdc(quote.net)} USDC`,
+    );
     const pulled = await claimChallengerPayout(oracle.signer, claimId);
     console.log(`  payout tx: ${pulled.explorerUrl ?? pulled.txHash}  (+${pulled.netPayout} USDC)`);
   }

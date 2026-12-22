@@ -1,9 +1,11 @@
 {
   "liveDeadline": {
-    "phaseOpen": "OPEN",
-    "phaseLocked": "LOCKED",
-    "phaseVerifying": "VERIFYING",
-    "phaseSettled": "SETTLED"
+    "phase": {
+      "open": "OPEN",
+      "locked": "LOCKED",
+      "verifying": "VERIFYING",
+      "proven": "SETTLED"
+    }
   },
   "metadata": {
     "title": "Mimir Markets",
@@ -30,6 +32,7 @@
     "staleWarningDescription": "The read index is behind or its last update is unknown. Check the latest on-chain details before making a decision.",
     "refresh": "Refresh",
     "refreshing": "Refreshing",
+    "dismiss": "Dismiss",
     "sourceIndex": "indexed cache",
     "sourceContract": "on-chain read"
   },
@@ -1150,7 +1153,8 @@
     "signingOperationSignTransaction": "transaction signature",
     "signingOperationSignAuthEntry": "authorization signature",
     "signingOperationSignMessage": "message signature",
-    "signingOperationEnableTrustline": "USDC trustline setup"
+    "signingOperationEnableTrustline": "USDC trustline setup",
+    "trustlineTransportUnavailable": "Wallet transport unavailable. Check that your wallet extension is active."
   },
   "fees": {
     "loadFailed": "Could not read the fee schedule from the network.",
@@ -1202,6 +1206,8 @@
     "clearMyMessages": "Clear sent",
     "clearMyMessagesAria": "Hide your sent messages from this view on this device",
     "clearMyMessagesConfirm": "Hide all messages you sent in this chat on this device? They remain on XMTP for your rival; this only clears your view here.",
+    "clearMyMessagesConfirmTitle": "Clear your sent messages?",
+    "clearMyMessagesConfirmAction": "Clear sent",
     "syncingMessages": "Syncing…",
     "peerUnreachable": "Your rival hasn't connected to XMTP yet. Ask them to open Mimir and sign in with their wallet once — then tap Retry to start the chat.",
     "rateLimited": "XMTP is temporarily limiting requests. Wait a moment and tap Refresh.",

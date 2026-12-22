@@ -179,6 +179,9 @@ test("a win of unknown size adds no profit, but a loss always subtracts", () => 
   const alice = board.ranked.find((e) => e.address === ALICE);
   assert.ok(alice);
   assert.equal(alice.realizedPnlUsdc, -2);
+  assert.equal(alice.realizedPnlUnits, -20_000_000n);
+  assert.equal(alice.volumeUnits, 100_000_000n);
+  assert.equal(alice.volumeUsdc, 10);
 });
 
 test("the creator's record is folded too, on the other side of every claim", () => {

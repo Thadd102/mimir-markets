@@ -19,6 +19,14 @@
 //! Soroban state stays authoritative. This index is additive: recording never
 //! moves funds, never changes an existing storage key, and adds one persistent
 //! entry (plus the per-claim head) per transition.
+//!
+//! History entries are persistent and archive once their TTL lapses. Reads
+//! extend TTL only inside a submitted transaction, so indexers that read
+//! through simulation cannot keep history alive. `bump_history` is the
+//! deliberate, permissionless entry point for that: it extends the TTL of the
+//! claim's history head and of up to `MAX_HISTORY_PAGE_SIZE` present entries,
+//! requires no auth, moves no funds, and skips archived entries without
+//! failing.
 
 use soroban_sdk::{Address, Env, Vec};
 
@@ -154,4 +162,59 @@ pub fn get_page(
         from_genesis: head.from_genesis,
         missing_seq,
     })
+}
+
+/// Extend the TTL of `claim_id`'s history head and of up to `count` present
+/// entries starting at `from_seq`, returning the number of entries bumped.
+///
+/// * Permissionless: requires no auth and moves no funds.
+/// * `count > MAX_HISTORY_PAGE_SIZE` is refused with
+///   `Error::HistoryPageTooLarge` before any storage read.
+/// * `count = 0` bumps nothing and returns `Ok(0)` before any storage read.
+/// * `from_seq = 0` is treated as starting at seq 1.
+/// * An unknown claim id is `Error::ClaimNotFound`. A known claim with no
+///   history head returns `Ok(0)`.
+/// * Archived entries are skipped without failing; only present entries are
+///   counted, and the head is always bumped when it exists.
+pub fn bump_history(
+    env: &Env,
+    claim_id: u64,
+    from_seq: u32,
+    count: u32,
+) -> Result<u32, Error> {
+    if count > MAX_HISTORY_PAGE_SIZE {
+        return Err(Error::HistoryPageTooLarge);
+    }
+    if count == 0 {
+        return Ok(0);
+    }
+
+    let head = match storage::claim_history_head(env, claim_id) {
+        Some(head) => head,
+        None => {
+            if !storage::has_claim(env, claim_id) {
+                return Err(Error::ClaimNotFound);
+            }
+            return Ok(0);
+        }
+    };
+
+    storage::bump_claim_history_head(env, claim_id);
+
+    let mut bumped = 0u32;
+    let start = if from_seq == 0 { 1 } else { from_seq };
+    let mut seq = start;
+    let mut visited = 0u32;
+    while seq <= head.latest_seq && visited < count {
+        if storage::bump_claim_history_entry(env, claim_id, seq) {
+            bumped += 1;
+        }
+        visited += 1;
+        match seq.checked_add(1) {
+            Some(next) => seq = next,
+            None => break,
+        }
+    }
+
+    Ok(bumped)
 }

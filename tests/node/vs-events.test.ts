@@ -15,10 +15,13 @@ import {
   formatSseData,
   formatSseEvent,
   formatSseRetry,
+  resolveClientAddress,
+  SSE_MAX_STREAMS_PER_CLIENT,
   SSE_HEARTBEAT_INTERVAL_MS,
   SSE_MAX_DURATION_MS,
   SSE_POLL_INTERVAL_MS,
   SSE_RETRY_MS,
+  VsStreamLimiter,
   type VsIndexFingerprint,
 } from "../../lib/vs-events";
 
@@ -183,4 +186,66 @@ test("positive: formatSseComment formats comment line terminated with double new
 test("positive: formatSseRetry formats retry interval line terminated with double newline", () => {
   const formatted = formatSseRetry(2000);
   assert.equal(formatted, "retry: 2000\n\n");
+});
+
+// ── Per-client stream cap (issue #1212) ─────────────────────────────────────
+
+test("cap: streams above the per-client cap are refused until a slot frees", () => {
+  const limiter = new VsStreamLimiter(2);
+  const first = limiter.tryAcquire("203.0.113.7");
+  const second = limiter.tryAcquire("203.0.113.7");
+  assert.ok(first && second);
+  assert.equal(limiter.tryAcquire("203.0.113.7"), null, "third stream refused");
+  assert.ok(limiter.tryAcquire("198.51.100.9"), "other clients unaffected");
+
+  first();
+  assert.ok(limiter.tryAcquire("203.0.113.7"), "released slot can be reused");
+});
+
+test("cap: release is idempotent and the documented default cap applies", () => {
+  const limiter = new VsStreamLimiter();
+  const releases = Array.from({ length: SSE_MAX_STREAMS_PER_CLIENT }, () =>
+    limiter.tryAcquire("203.0.113.7")
+  );
+  assert.ok(releases.every(Boolean));
+  assert.equal(limiter.tryAcquire("203.0.113.7"), null);
+  releases[0]?.();
+  releases[0]?.();
+  assert.equal(
+    limiter.activeCount("203.0.113.7"),
+    SSE_MAX_STREAMS_PER_CLIENT - 1,
+    "double release frees only one slot"
+  );
+});
+
+test("cap: slot frees on the max-duration close path (fake timers)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const limiter = new VsStreamLimiter(1);
+  const release = limiter.tryAcquire("203.0.113.7");
+  assert.ok(release);
+  // Mirrors the route: max-duration timeout closes the stream, whose
+  // cleanup releases the slot.
+  setTimeout(() => release(), SSE_MAX_DURATION_MS);
+  assert.equal(limiter.tryAcquire("203.0.113.7"), null, "still capped before close");
+  t.mock.timers.tick(SSE_MAX_DURATION_MS);
+  assert.ok(limiter.tryAcquire("203.0.113.7"), "slot freed after close");
+});
+
+test("client address: forwarded chain, real-ip fallback, shared unknown bucket", () => {
+  const headers = (map: Record<string, string>) => ({
+    get: (name: string) => map[name] ?? null,
+  });
+  assert.equal(
+    resolveClientAddress(headers({ "x-forwarded-for": "203.0.113.7, 10.0.0.1" })),
+    "203.0.113.7"
+  );
+  assert.equal(
+    resolveClientAddress(headers({ "x-real-ip": "198.51.100.9" })),
+    "198.51.100.9"
+  );
+  assert.equal(resolveClientAddress(headers({})), "unknown");
+  assert.equal(
+    resolveClientAddress(headers({ "x-forwarded-for": "  , 10.0.0.1" })),
+    "unknown"
+  );
 });

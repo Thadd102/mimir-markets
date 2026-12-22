@@ -6,9 +6,14 @@
  *
  *   npm run rollback:rehearsal
  *
- * Or use the library directly from a test or script:
+ * Or use the library directly from a test or script. The import path is
+ * relative to the importing file, so it depends on where that file lives:
  *
+ *   // From a script in scripts/ (as scripts/rollback-rehearsal.ts does):
  *   import { captureSnapshot, buildRollbackPlan, rehearse } from "../lib/rollback";
+ *
+ *   // From a test in tests/node/ (as tests/node/rollback.test.ts does):
+ *   import { captureSnapshot, buildRollbackPlan, rehearse } from "../../lib/rollback";
  *
  *   const snapshot = captureSnapshot(process.env, { label: "pre-deploy" });
  *   const plan = buildRollbackPlan(snapshot, "v1.2.0 rollback", {

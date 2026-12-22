@@ -202,6 +202,81 @@ test("tryDirectFetch: exceeding MAX_REDIRECTS terminates without following the c
   });
 });
 
+// ── shared deadline across redirect hops ─────────────────────────────────────
+
+test("tryDirectFetch: redirect hops share one overall deadline", async () => {
+  let callCount = 0;
+  await withFetch(
+    async (rawUrl) => {
+      callCount += 1;
+      // Each hop stays under a per-hop timeout, but together they exceed the
+      // one shared budget. A fresh timeout per hop would let this chain succeed.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (rawUrl.toString().endsWith("/start")) {
+        return redirectResponse("https://example.com/second-hop");
+      }
+      return okHtml(LONG_BODY);
+    },
+    async () => {
+      await assert.rejects(
+        () =>
+          fetchEvidence("https://example.com/start", {
+            timeoutMs: 500,
+            disableJinaFallback: true,
+          }),
+        (err: unknown) => err instanceof EvidenceFetchError,
+      );
+    },
+  );
+  assert.equal(callCount, 2, "expected both redirect hops to start within the shared budget");
+});
+
+test("tryDirectFetch: a transport that ignores the abort signal cannot outlive the deadline", async () => {
+  let callCount = 0;
+  await withFetch(
+    async () => {
+      callCount += 1;
+      // Never settles and ignores the abort signal: only the deadline race can
+      // end this fetch.
+      return new Promise<Response>(() => {});
+    },
+    async () => {
+      const startedAt = Date.now();
+      await assert.rejects(
+        () =>
+          fetchEvidence("https://example.com/unresponsive", {
+            timeoutMs: 30,
+            disableJinaFallback: true,
+          }),
+        (err: unknown) => err instanceof EvidenceFetchError,
+      );
+      assert.ok(Date.now() - startedAt < 1000, "fetch outlived the shared deadline");
+    },
+  );
+  assert.equal(callCount, 1);
+});
+
+test("tryDirectFetch: an already-expired timeout aborts before any request fires", async () => {
+  let callCount = 0;
+  await withFetch(
+    async () => {
+      callCount += 1;
+      return okHtml(LONG_BODY);
+    },
+    async () => {
+      await assert.rejects(
+        () =>
+          fetchEvidence("https://example.com/expired", {
+            timeoutMs: 0,
+            disableJinaFallback: true,
+          }),
+        (err: unknown) => err instanceof EvidenceFetchError,
+      );
+    },
+  );
+  assert.equal(callCount, 0, "expired deadline must abort before the request fires");
+});
+
 // ── Empty / missing location header ──────────────────────────────────────────
 
 test("tryDirectFetch: redirect with empty location header returns !ok without hanging", async () => {

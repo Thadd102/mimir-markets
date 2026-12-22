@@ -53,7 +53,7 @@ const DEFAULT_STAKE_USDC     = 2;
 const parsedConfig = parseCouncilConfig(process.env);
 if (!parsedConfig.ok) {
   throw new Error(
-    `Invalid council configuration:\n${parsedConfig.errors.map((e) => `  - ${e}`).join("\n")}`,
+    `Invalid council configuration:\n${parsedConfig.errors.map((e: string) => `  - ${e}`).join("\n")}`,
   );
 }
 const throttleLlm = createThrottle(parsedConfig.config.llmThrottleMs);
@@ -65,7 +65,7 @@ export const KELLY_CAP = 0.15;
 export function peerReasoningKey(
   claimId: number,
   personaSlug: string,
-  statementDigest?: string,
+  statementDigest: string,
 ): string {
   return peerReasoningCacheKey(claimId, personaSlug, statementDigest);
 }
@@ -142,7 +142,6 @@ export async function evaluatePersonaForClaim(
     const digest = claimStatementDigest(claim);
     const peerReads =
       ctx.peerReasoning?.get(peerReasoningKey(claim.id, persona.slug, digest)) ??
-      ctx.peerReasoning?.get(peerReasoningKey(claim.id, persona.slug)) ??
       [];
     verdict = await evaluateClaimAsPersona(
       persona,
@@ -198,11 +197,16 @@ export async function evaluatePersonaForClaim(
 /**
  * Full pipeline — runs decision + on-chain stake if all guards pass.
  * Returns a receipt when a stake is submitted, null otherwise.
+ *
+ * `signal` is the persona's evaluation deadline (see `persona-deadline.ts`).
+ * It is checked before each slow step and immediately before signing, so a
+ * persona whose deadline already fired can never submit a late stake.
  */
 export async function runPersonaForClaim(
   persona: PersonaSpec,
   claim: ClaimOnChain,
   ctx: PersonaRunnerContext,
+  signal?: AbortSignal,
 ): Promise<PersonaStakeReceipt | null> {
   if (!process.env[personaSecretEnv(persona)]) {
     console.warn(
@@ -229,6 +233,7 @@ export async function runPersonaForClaim(
 
   // USDC bankroll — keep a 2x stake buffer so we never drain stakes dry. Fees are
   // XLM and separate, so staking cannot strand a persona for fees.
+  signal?.throwIfAborted();
   const balances = await readAgentBalances(address);
   const baseStakeUsdc = persona.stakeUsdc ?? DEFAULT_STAKE_USDC;
   if (balances.usdc === null) {
@@ -243,6 +248,7 @@ export async function runPersonaForClaim(
   }
 
   // Decide.
+  signal?.throwIfAborted();
   const decision = await evaluatePersonaForClaim(persona, claim, ctx);
   if (!decision.shouldStake) {
     return null;
@@ -262,7 +268,9 @@ export async function runPersonaForClaim(
   }
 
   // One signature. No approve leg: the invocation carries auth for exactly this
-  // transfer of exactly this amount.
+  // transfer of exactly this amount. Last abort check: past this point the
+  // stake is signed and submitted, so a timed-out persona must stop here.
+  signal?.throwIfAborted();
   const staked = await challengeClaim(wallet.signer, claim.id, stakeUsdc);
   const txHash = staked.txHash;
 

@@ -27,7 +27,7 @@ their signatures and response encodings. New integrations can require a policy:
   net credited with the existing payout authorization and duplicate protection.
 
 The required version must be exactly `1`. Other values fail with
-`UnsupportedRoundingPolicyVersion` (**contract error 50**) before reading the
+`UnsupportedRoundingPolicyVersion` (**contract error 51**) before reading the
 claim/roster, accruing fees or transferring funds. The remedy is to read a
 supported preview and update the client policy. Repeating the same unsupported
 request cannot succeed.
@@ -55,6 +55,13 @@ the same optional requirement, including refund and zero-fee paths.
 before simulation or asking for a signer. They require a deployment exposing the
 new methods and never silently fall back to an unversioned quote. Existing
 adapters remain available for current deployments.
+
+Contract-backed balance and payout-preview readers (`getWithdrawable`,
+`getAccruedFees`, `getPlatformStats`, `getSquadDeposit`, `quoteChallengerPayout`,
+`quoteChallengerPayoutVersioned`, and `previewSquadClaim`) return `bigint` atomic
+USDC. Keep comparisons and application state in those units; call
+`formatAtomicUsdc()` only when rendering an amount. This preserves values above
+JavaScript's safe integer range and sub-cent remainders.
 
 Rust and Node tests consume `fixtures/payout-rounding/v1.json`, a shared synthetic
 fixture pinning the version, decimals, independent fee rounding, one-unit profit,

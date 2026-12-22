@@ -13,12 +13,44 @@
  * before the user navigates away.
  */
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 
 import { AgentAvatar } from "@/components/agents/AgentAvatar";
 import { AUTHORITY_LEVELS } from "@/lib/agents/registry";
 import { agentRequestMessage, AGENT_API_VERSION } from "@/lib/agents/api";
 import { useWallet } from "@/lib/wallet";
+
+function hashStableId(input: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Derive a deterministic 8-character lowercase alphanumeric initial avatar seed
+ * from a stable identifier (such as React `useId()`) so SSR and client hydration
+ * produce identical markup.
+ */
+export function deriveInitialAvatarSeed(stableId: string): string {
+  const normalized = stableId.trim() || "mimir-agent";
+  const partA = hashStableId(normalized).toString(36);
+  const partB = hashStableId(`${normalized}:avatar`).toString(36);
+  return `${partA}${partB}`.slice(0, 8).padEnd(8, "0");
+}
+
+/**
+ * Generate a fresh 8-character lowercase alphanumeric avatar seed on explicit
+ * user reroll actions (never called during render).
+ */
+export function generateRandomAvatarSeed(random: () => number = Math.random): string {
+  const value = random();
+  const bounded = Number.isFinite(value) ? Math.abs(value % 1) : 0;
+  const raw = bounded.toString(36).slice(2, 10);
+  return raw.length > 0 ? raw.padEnd(8, "0") : "00000000";
+}
 
 /** Registry ids are lowercase, hyphenated and stable — they end up in the URL. */
 function slugify(name: string): string {
@@ -46,12 +78,15 @@ export function CreateAgentForm() {
   const { address, isConnected, connect, signMessage, canSignMessages, walletName } =
     useWallet();
 
+  const generatedId = useId();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [authority, setAuthority] = useState<number>(AUTHORITY_LEVELS.STAKE);
   // The doodle is derived from a seed, so "regenerate" is just a new seed — no
   // upload, no storage, and the same face every time the agent is rendered.
-  const [avatarSeed, setAvatarSeed] = useState(() => Math.random().toString(36).slice(2, 10));
+  // The initial seed comes from React `useId()` so SSR and hydration match;
+  // randomness is only introduced when the user clicks "New face".
+  const [avatarSeed, setAvatarSeed] = useState(() => deriveInitialAvatarSeed(generatedId));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<Created | null>(null);
@@ -183,7 +218,7 @@ export function CreateAgentForm() {
         <div>
           <button
             type="button"
-            onClick={() => setAvatarSeed(Math.random().toString(36).slice(2, 10))}
+            onClick={() => setAvatarSeed(generateRandomAvatarSeed())}
             className="border border-pv-ink/[0.14] px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider text-pv-muted transition-colors hover:border-pv-emerald/45 hover:text-pv-text"
           >
             New face

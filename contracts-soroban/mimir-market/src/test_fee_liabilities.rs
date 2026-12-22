@@ -303,3 +303,119 @@ fn total_withdrawable_tracks_parked_balances_correctly() {
     f.client().withdraw(&u2);
     assert_eq!(f.client().get_total_withdrawable(), 0);
 }
+
+#[test]
+fn fee_ledger_views_report_inconsistency_when_platform_claimed_exceeds_accrued() {
+    let f = Fixture::new(200, 300);
+
+    // Zero state is consistent.
+    let zero_summary = f.client().get_fee_liability_summary();
+    assert_eq!(zero_summary.total_collectible_fees, 0);
+
+    // Inject an impossible ledger state where platform claimed > accrued (0 accrued, 1 claimed).
+    f.env.as_contract(&f.contract_id, || {
+        crate::storage::add_platform_fees_claimed(&f.env, 1);
+    });
+
+    assert_eq!(
+        f.client().try_get_fee_liability_summary().unwrap_err().unwrap(),
+        Error::FeeLedgerInconsistent
+    );
+    assert_eq!(
+        f.client().try_get_fee_liabilities().unwrap_err().unwrap(),
+        Error::FeeLedgerInconsistent
+    );
+    assert_eq!(
+        f.client()
+            .try_get_fee_liability_by_class(&FeeRecipientClass::Platform)
+            .unwrap_err()
+            .unwrap(),
+        Error::FeeLedgerInconsistent
+    );
+
+    // AgentOwner class remains consistent and queryable independently.
+    let owner = f
+        .client()
+        .get_fee_liability_by_class(&FeeRecipientClass::AgentOwner);
+    assert_eq!(owner.accrued, 0);
+    assert_eq!(owner.claimed, 0);
+    assert_eq!(owner.collectible, 0);
+
+    // Adding partial accrual that still leaves claimed > accrued (100 accrued, 101 claimed)
+    // continues to report inconsistency.
+    f.env.as_contract(&f.contract_id, || {
+        crate::storage::add_platform_fees_accrued(&f.env, 100);
+        crate::storage::add_platform_fees_claimed(&f.env, 100);
+    });
+    assert_eq!(
+        f.client()
+            .try_get_fee_liability_by_class(&FeeRecipientClass::Platform)
+            .unwrap_err()
+            .unwrap(),
+        Error::FeeLedgerInconsistent
+    );
+}
+
+#[test]
+fn fee_ledger_views_report_inconsistency_when_agent_owner_claimed_exceeds_accrued() {
+    let f = Fixture::new(200, 300);
+
+    f.env.as_contract(&f.contract_id, || {
+        crate::storage::add_agent_owner_fees_accrued(&f.env, 500);
+        crate::storage::add_agent_owner_fees_claimed(&f.env, 501);
+    });
+
+    assert_eq!(
+        f.client().try_get_fee_liability_summary().unwrap_err().unwrap(),
+        Error::FeeLedgerInconsistent
+    );
+    assert_eq!(
+        f.client()
+            .try_get_fee_liability_by_class(&FeeRecipientClass::AgentOwner)
+            .unwrap_err()
+            .unwrap(),
+        Error::FeeLedgerInconsistent
+    );
+
+    // Platform class remains consistent.
+    let plat = f
+        .client()
+        .get_fee_liability_by_class(&FeeRecipientClass::Platform);
+    assert_eq!(plat.collectible, 0);
+}
+
+#[test]
+fn fee_balance_covers_zero_consistent_and_inconsistent_states() {
+    let f = Fixture::new(200, 300);
+    let recipient = f.user(0);
+
+    f.env.as_contract(&f.contract_id, || {
+        // Zero state
+        let zero = crate::fees::fee_balance(&f.env, &recipient).unwrap();
+        assert_eq!(zero.accrued, 0);
+        assert_eq!(zero.claimed, 0);
+        assert_eq!(zero.outstanding, 0);
+
+        // Consistent partial state
+        crate::storage::add_accrued_fees(&f.env, &recipient, 1_000);
+        crate::storage::add_claimed_fees(&f.env, &recipient, 400);
+        let partial = crate::fees::fee_balance(&f.env, &recipient).unwrap();
+        assert_eq!(partial.accrued, 1_000);
+        assert_eq!(partial.claimed, 400);
+        assert_eq!(partial.outstanding, 600);
+
+        // Consistent fully claimed state
+        crate::storage::add_claimed_fees(&f.env, &recipient, 600);
+        let settled = crate::fees::fee_balance(&f.env, &recipient).unwrap();
+        assert_eq!(settled.accrued, 1_000);
+        assert_eq!(settled.claimed, 1_000);
+        assert_eq!(settled.outstanding, 0);
+
+        // Inconsistent state (claimed > accrued)
+        crate::storage::add_claimed_fees(&f.env, &recipient, 1);
+        assert_eq!(
+            crate::fees::fee_balance(&f.env, &recipient).err(),
+            Some(Error::FeeLedgerInconsistent)
+        );
+    });
+}

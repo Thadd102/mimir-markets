@@ -53,6 +53,38 @@ test("ids are unique", () => {
   assert.equal(new Set(ids).size, ids.length, "duplicate id in TOC_SECTIONS");
 });
 
+function assertUniqueLiteralIds(source: string): void {
+  const seen = new Set<string>();
+  for (const match of source.matchAll(/\sid\s*=\s*(["'])(.*?)\1/g)) {
+    const id = match[2];
+    assert.ok(!seen.has(id), `duplicate literal id "${id}" in docs page`);
+    seen.add(id);
+  }
+}
+
+test("every literal id in the docs page is unique, including SVG markers", () => {
+  assertUniqueLiteralIds(SOURCE);
+});
+
+test("duplicate ids are rejected even in separate SVG diagrams", () => {
+  assert.throws(
+    () => assertUniqueLiteralIds('<svg><marker id="shared" /></svg><svg><marker id="shared" /></svg>'),
+    /duplicate literal id "shared"/,
+  );
+  assert.doesNotThrow(() => assertUniqueLiteralIds('<svg><marker id="first" /></svg><svg><marker id="second" /></svg>'));
+});
+
+test("each SVG marker reference resolves inside its own diagram", () => {
+  const diagrams = [...SOURCE.matchAll(/<svg\b[\s\S]*?<\/svg>/g)];
+  assert.ok(diagrams.length > 0, "docs diagrams must be present");
+  for (const [diagram] of diagrams) {
+    const markers = [...diagram.matchAll(/<marker\s+id="([^"]+)"/g)].map((match) => match[1]);
+    for (const reference of diagram.matchAll(/marker(?:Start|Mid|End)="url\(#([^)]+)\)"/g)) {
+      assert.equal(markers.filter((id) => id === reference[1]).length, 1, `marker #${reference[1]} must resolve within its SVG`);
+    }
+  }
+});
+
 /**
  * The VS XMTP panel is client-side and rendered on the VS detail page. Internal
  * links must go through the locale-aware Link from @/i18n/navigation so they

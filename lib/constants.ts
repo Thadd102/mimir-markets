@@ -4,9 +4,10 @@
  * NOT an on-chain address. Soroban has no zero address — an absent creator,
  * opponent or fee recipient is `Option::None`, which arrives as `null`. This
  * constant is retained only because the off-chain caches and several UI branches
- * already use it as their own sentinel, and `lib/fees.ts` recognises it as one
- * (see `NO_RECIPIENT_SENTINELS`). Never send it to a contract, and never treat it
- * as a valid `G…`/`C…` strkey — `parseAddressParam` rejects it, deliberately.
+ * still use it as their own display sentinel. Fee accounting does not accept it:
+ * `lib/fees.ts` only recognises valid Stellar `G…`/`C…` StrKeys as recipients.
+ * Never send it to a contract or treat it as an address — `parseAddressParam`
+ * rejects it, deliberately.
  */
 export const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 export const MIN_STAKE = 2;

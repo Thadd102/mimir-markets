@@ -24,14 +24,57 @@ This document is the reference for the current architecture; the guardrail in
 ## Environment doctor
 
 Before running the web app or any worker, diagnose your local `.env.local`
+
 with the doctor script:
 
 ```bash
-n10x xts scripts/doctor.ts
+
+npx tsx scripts/doctor.ts                 # checks .env.local
+
+npx tsx scripts/doctor.ts --env=.env.example
+
 ```
 
-The doctor loads `.env.local`, checks the required environment groups (web,
-each worker, and x402), validates address/secret shapes and network
-consistency (`STELLAR_NETWORK` vs the passphrase), and prints a pass/warn/fail
-table. It never echoes secret values and exits non-zero when any check fails, so it
-can be used in CI or a pre-flight step.
+The doctor is a pure checker (`lib/env-doctor.ts`, unit-tested in
+
+`tests/node/env-doctor.test.ts`) that the CLI in `scripts/doctor.ts` feeds a
+
+parsed `.env` body. It validates:
+
+- Stellar strkey shapes — account addresses (`G…`), secret seeds (`S…`) and
+
+  Soroban contract ids (`C…`), each 56 base32 characters — for the variables
+
+  the web app, the oracle and market-creator workers, the deploy tooling and
+
+  the paid x402 endpoints actually read (`ORACLE_SECRET`/`ORACLE_PUBLIC`,
+
+  `CREATOR_SECRET`/`CREATOR_PUBLIC`, `STELLAR_DEPLOYER_*`, `STELLAR_ORACLE_*`,
+
+  `SELLER_ADDRESS`, `X402_NETWORK`, …), plus any `*_PUBLIC`/`*_ADDRESS`/
+
+  `*_SECRET` slot such as the council persona and trader wallets.
+
+- Network consistency: `NEXT_PUBLIC_STELLAR_NETWORK` must agree with
+
+  `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE`, and `STELLAR_NETWORK` (the
+
+  worker/tooling selector) with `STELLAR_NETWORK_PASSPHRASE` when set.
+
+  Accepted pairs are `testnet` → `Test SDF Network ; September 2015`,
+
+  `local` → `Standalone Network ; February 2017`, and the mainnet passphrase
+
+  recorded in `lib/env-doctor.ts`.
+
+- Shared-secret strength (`PASS_SECRET`, `CRON_SECRET`) using the same rule as
+
+  `lib/ops/secrets.ts`: missing is a failure, a short or placeholder value is
+
+  a warning outside production.
+
+It prints a pass/warn/fail table keyed by variable name. It never echoes a
+
+value — not a seed, not an API key, not a shared secret — and exits non-zero
+
+when any check fails, so it can be used in CI or as a pre-flight step.

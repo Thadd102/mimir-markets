@@ -10,7 +10,8 @@
  *  Conservation — in-process cache never exceeds NONCE_CACHE_MAX
  *  Conservation — cache evicts oldest on overflow, not newest
  *  Regression  — API-key path (no nonce supplied by caller) does not break
- *  Regression  — DB failure is fail-open: nonce is accepted when DB errors
+ *  Regression  — DB-absent local dev is allowed; configured DB errors fail closed
+ *                (see nonce-store-db-failure.test.ts for the DB failure cases)
  *  Regression  — isNonceConsumed is read-only (does not mutate cache)
  *  Misc        — pruneExpiredNonces returns count; no-DB returns null
  *  Misc        — NONCE_TTL_MS equals 2 × AGENT_REQUEST_MAX_SKEW_MS
@@ -222,7 +223,7 @@ test("regression: isNonceConsumed then consumeNonce — consume is not a double-
   assert.equal(consumed, true, "consume after check must still succeed");
 });
 
-// ── Regression: DB failure is fail-open ───────────────────────────────────────
+// ── Regression: DB absent (local dev) stays allowed ──────────────────────────
 
 test("regression: DB layer returns true (allow) when DATABASE_URL is absent", async () => {
   // In this test environment DATABASE_URL is typically not set. The store must

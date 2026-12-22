@@ -9,8 +9,11 @@ import { type NextRequest } from "next/server";
  * 3. First hop of `x-forwarded-for`
  *
  * Values are validated for length and charset; malformed values are ignored
- * and fall through to the next source. Returns `undefined` when no valid IP
- * is found so garbage never becomes a bucket key.
+ * and fall through to the next source. Valid IPv6 addresses (including
+ * compressed and IPv4-mapped forms) are canonicalized to RFC 5952 lowercase
+ * compressed form so equivalent spellings share one rate-limit bucket.
+ * Returns `undefined` when no valid IP is found so garbage never becomes a
+ * bucket key.
  */
 export function clientIpFrom(headers: Headers): string | undefined {
   const candidates: Array<string | null | undefined> = [
@@ -29,7 +32,8 @@ export function clientIpFrom(headers: Headers): string | undefined {
 }
 
 const IPV4_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
-const IPV6_RE = /^[0-9a-fA-F:]+$/;
+const IPV6_CHARS_RE = /^[0-9a-fA-F:.]+$/;
+const IPV6_GROUP_RE = /^[0-9a-fA-F]{1,4}$/;
 
 function normalizeIp(value: string | null | undefined): string | undefined {
   if (!value) return undefined;
@@ -42,11 +46,68 @@ function normalizeIp(value: string | null | undefined): string | undefined {
     return undefined;
   }
 
-  if (IPV6_RE.test(trimmed) && trimmed.includes(":")) {
-    return trimmed;
+  return normalizeIpv6(trimmed);
+}
+
+/**
+ * Parse and canonicalize an IPv6 address to RFC 5952 lowercase compressed form.
+ * Supports `::` compression and an embedded IPv4 suffix (e.g. `::ffff:192.0.2.1`).
+ * Returns `undefined` for structurally invalid input such as `:` or `:::::`.
+ */
+function normalizeIpv6(value: string): string | undefined {
+  if (!value.includes(":") || !IPV6_CHARS_RE.test(value)) return undefined;
+
+  let input = value;
+  const lastColon = input.lastIndexOf(":");
+  const tail = input.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    if (!IPV4_RE.test(tail)) return undefined;
+    const octets = tail.split(".");
+    if (!octets.every((o) => Number(o) <= 255)) return undefined;
+    const high = ((Number(octets[0]) << 8) | Number(octets[1])).toString(16);
+    const low = ((Number(octets[2]) << 8) | Number(octets[3])).toString(16);
+    input = `${input.slice(0, lastColon + 1)}${high}:${low}`;
   }
 
-  return undefined;
+  let groups: string[];
+  const halves = input.split("::");
+  if (halves.length > 2) return undefined;
+  if (halves.length === 2) {
+    const left = halves[0] === "" ? [] : halves[0].split(":");
+    const right = halves[1] === "" ? [] : halves[1].split(":");
+    const missing = 8 - left.length - right.length;
+    // `::` must stand for at least one zero group.
+    if (missing < 1) return undefined;
+    groups = [...left, ...Array<string>(missing).fill("0"), ...right];
+  } else {
+    groups = input.split(":");
+    if (groups.length !== 8) return undefined;
+  }
+
+  if (!groups.every((group) => IPV6_GROUP_RE.test(group))) return undefined;
+  const canonical = groups.map((group) => Number.parseInt(group, 16).toString(16));
+
+  // Compress the longest run of at least two zero groups (first on a tie).
+  let bestStart = -1;
+  let bestLen = 1;
+  for (let i = 0; i < canonical.length; ) {
+    if (canonical[i] !== "0") {
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < canonical.length && canonical[j] === "0") j += 1;
+    if (j - i > bestLen) {
+      bestStart = i;
+      bestLen = j - i;
+    }
+    i = j;
+  }
+
+  if (bestStart === -1) return canonical.join(":");
+  const head = canonical.slice(0, bestStart).join(":");
+  const rest = canonical.slice(bestStart + bestLen).join(":");
+  return `${head}::${rest}`;
 }
 
 /**

@@ -276,8 +276,8 @@ export function paidRoute<T>(
     const refusal = await opts.beforeQuote?.(req);
     if (refusal) return refusal as NextResponse<T>;
     const { authorizeRequest } = await import("@/lib/api/policy");
-    const { verifyBrowserOrigin } = await import("@/lib/api/origin");
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || undefined;
+    const { clientIpFrom, verifyBrowserOrigin } = await import("@/lib/api/origin");
+    const ip = clientIpFrom(req.headers);
     const wallet = paymentPayer(req) || undefined;
     const tier = wallet ? "authenticated_user" : "public_read";
 

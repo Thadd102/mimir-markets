@@ -44,6 +44,13 @@ const EXPECTED_STATIC = {
   "X-Permitted-Cross-Domain-Policies": "none",
 } as const;
 
+/*
+ * Pinned hash of the theme bootstrap script (lib/theme-bootstrap-script.js).
+ * Editing that script must update this value in the same change, so a script
+ * change can never silently ship without its CSP hash being reviewed.
+ */
+const THEME_BOOTSTRAP_HASH = "'sha256-2Re0nM3RNpaKgggRsTEv+TK/psVrnKtEl6UQjyewdT0='";
+
 const CSP_DIRECTIVES = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
@@ -83,6 +90,22 @@ test("positive: all routes receive the complete browser security-header matrix",
   for (const [key, value] of Object.entries(EXPECTED_STATIC)) {
     assert.equal(headers.get(key), value, key);
   }
+});
+
+test("positive: strict hash-pinned script-src is sent report-only; enforced CSP is unchanged", async () => {
+  const headers = await headerMatrix();
+  const enforced = headers.get("Content-Security-Policy") ?? "";
+  const reportOnly = headers.get("Content-Security-Policy-Report-Only") ?? "";
+  assert.ok(reportOnly, "Content-Security-Policy-Report-Only must be sent");
+
+  assert.match(enforced, /script-src 'self' 'unsafe-inline'(;|$)/);
+  const reportOnlyScript = reportOnly.match(/script-src[^;]+/)?.[0] ?? "";
+  assert.equal(reportOnlyScript, `script-src 'self' ${THEME_BOOTSTRAP_HASH}`);
+  assert.equal(
+    reportOnly.replace(reportOnlyScript, "script-src 'self' 'unsafe-inline'"),
+    enforced,
+    "report-only policy differs from the enforced one only in script-src",
+  );
 });
 
 test("positive: CSP is fail-closed with an explicit wallet frame allowlist", async () => {

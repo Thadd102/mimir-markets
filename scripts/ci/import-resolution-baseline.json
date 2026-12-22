@@ -1,0 +1,4 @@
+{
+  "note": "Known-unresolved imports. Regenerate with: npm run check:imports -- --update-baseline",
+  "unresolved": []
+}

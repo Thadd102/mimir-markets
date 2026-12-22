@@ -23,6 +23,8 @@ type Runner = {
   cacheIdentity: (root?: string, nodeVersion?: string) => { runnerVersion: number; nodeVersion: string; lockfile: string; tsxVersion: string };
   compileCacheDirectory: (options?: { root?: string; cacheRoot?: string; nodeVersion?: string }) => string;
   discoverTestFiles: (root?: string) => string[];
+  findOrphanedTestFiles: (root?: string) => string[];
+  assertNoOrphanedTestFiles: (root?: string) => void;
   parseArgs: (argv?: string[], root?: string) => { cache: boolean; clearCache: boolean; coverage: boolean; coverageDir: string; cacheDir?: string; includeDatabase: boolean; help: boolean; files: string[]; filters: string[] };
   runNodeTests: (options?: RunnerOptions) => number;
 };
@@ -35,6 +37,8 @@ const {
   cacheIdentity,
   compileCacheDirectory,
   discoverTestFiles,
+  findOrphanedTestFiles,
+  assertNoOrphanedTestFiles,
   parseArgs,
   runNodeTests,
 } = runner;
@@ -230,4 +234,50 @@ test("the minimum supported runtime reaches the child launcher", () => {
   });
   assert.ok(launched);
   assert.equal(status, 0);
+});
+
+test("repository has no orphaned *.test.ts(x) files outside tests/node", () => {
+  assert.deepEqual(findOrphanedTestFiles(ROOT), []);
+  assert.doesNotThrow(() => assertNoOrphanedTestFiles(ROOT));
+});
+
+test("findOrphanedTestFiles detects *.test.ts and *.test.tsx outside tests/node while ignoring excluded dirs", () => {
+  const root = makeRoot();
+  try {
+    mkdirSync(path.join(root, "lib"), { recursive: true });
+    mkdirSync(path.join(root, "components", "docs"), { recursive: true });
+    mkdirSync(path.join(root, "tests", "visual"), { recursive: true });
+    mkdirSync(path.join(root, ".next", "types"), { recursive: true });
+    writeFileSync(path.join(root, "lib", "orphan.test.ts"), "export {};\n");
+    writeFileSync(path.join(root, "components", "docs", "Orphan.test.tsx"), "export {};\n");
+    writeFileSync(path.join(root, "tests", "visual", "smoke.spec.ts"), "export {};\n");
+    writeFileSync(path.join(root, "node_modules", "tsx", "ignored.test.ts"), "export {};\n");
+    writeFileSync(path.join(root, ".next", "types", "ignored.test.ts"), "export {};\n");
+
+    assert.deepEqual(findOrphanedTestFiles(root), [
+      "components/docs/Orphan.test.tsx",
+      "lib/orphan.test.ts",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runNodeTests fails before launching tests when an orphaned test file exists", () => {
+  const root = makeRoot();
+  try {
+    mkdirSync(path.join(root, "lib"), { recursive: true });
+    writeFileSync(path.join(root, "lib", "stray.test.ts"), "export {};\n");
+    assert.throws(
+      () =>
+        runNodeTests({
+          root,
+          argv: ["--no-cache", "tests/node/sample.test.ts"],
+          spawn: () => assert.fail("unexpected test launch"),
+        }),
+      /Found orphaned test file\(s\) outside tests\/node\/[\s\S]*lib\/stray\.test\.ts/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

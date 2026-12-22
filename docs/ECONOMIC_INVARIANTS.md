@@ -29,7 +29,10 @@ Source: `contracts-soroban/mimir-market/src/fees.rs`, mirrored off-chain in
   winner never receives less than their principal. Integer division truncates,
   which rounds fees down in the participant's favour.
 - A fee with no recipient is not charged, so a malformed snapshot cannot mint an
-  unclaimable balance.
+  unclaimable balance. A configured recipient must be a valid Stellar account
+  (`G…`) or contract (`C…`) StrKey; empty/null means no recipient when the
+  corresponding fee is zero, while malformed, lowercase and EVM zero-address
+  values are rejected.
 - Claim creation snapshots platform/agent-owner bps and both recipients onto the
   claim (`FeeSnapshot`); a later policy change cannot rewrite the economics of an
   open market. Tested both ways: `a_later_policy_change_cannot_reach_an_existing_claim`
@@ -51,7 +54,11 @@ Source: `contracts-soroban/mimir-market/src/fees.rs`, mirrored off-chain in
   without iterating over individual claims.
 - Recipient classes are categorized into `FeeRecipientClass::Platform` (1) and
   `FeeRecipientClass::AgentOwner` (2). Each class tracks `accrued`, `claimed`, and
-  outstanding `collectible` liabilities independently.
+  outstanding `collectible` liabilities independently. If `claimed` ever exceeds
+  `accrued` (or either counter is negative), `get_fee_liability_summary()`,
+  `get_fee_liabilities()`, `get_fee_liability_by_class()`, and `fee_balance()`
+  fail closed with `Error::FeeLedgerInconsistent` instead of clamping to zero or
+  returning a negative outstanding balance.
 - Collectible fees (`accrued - claimed`) are strictly segregated from user
   principal held in custody:
   `user_principal = total_escrow_balance.saturating_sub(total_collectible_fees)`.
@@ -283,6 +290,32 @@ Source: `contracts-soroban/mimir-squad/src/pool.rs`. Tests: `src/test_lifecycle.
   a second payout.
 - `src/test_dust_isolation.rs` isolates the same dust property for the squad pool:
   the final winner's gross is `formula + dust`, the dust is identical under either
+  claim order, an exactly dividing pool leaves none, conservation holds after every
+  claim, and preview equals payout.
+
+## Virtual baskets
+
+Source: `lib/baskets.ts`, `lib/mirror-queue.ts`, `lib/server/mirror-queue.ts`. Tests: `tests/node/baskets.test.ts`,
+`tests/node/basket-returns.test.ts`, `tests/node/basket-rebalance-mirror-race.test.ts`.
+
+- Weights equal exactly 10,000 bps and single-agent/category caps are enforced.
+- Paused/stale/failed-copy allocation remains idle USDC and cannot fabricate NAV.
+- Share/deposit/redemption and high-water-mark calculations use integer rounding
+  with explicit dust ownership.
+- Mirror-queue suggestions are user-signed intents, never custodial stakes:
+  repeated subscriptions and overlapping baskets are deduplicated by `claimId`,
+  basket rebalances update only unmirrored open claims, and late position
+  observations exclude claims already staked by the subscriber.
+- Funded deposits remain off until the external audit and legal/eligibility gates in
+  `LAUNCH_GATE_STATUS.md` are complete.
+
+## Reentrancy
+
+There is no reentrancy guard in these contracts, and that is not an omission: the
+Soroban host rejects a call that re-enters a contract already on the call stack, so
+the EVM `nonReentrant` modifier has no counterpart to port. The ordering discipline it protected
+(state written before an external transfer) is kept anyway, because it is also what
+makes the pull paths correct.
   claim order, an exactly dividing pool leaves none
 
 ## Cross-version claim migration

@@ -24,7 +24,8 @@ import { readClaimRaw } from "@/lib/contract";
 import { toClaimOnChain } from "@/agents/council/shared/types";
 import { evaluateClaimAsPersona } from "@/agents/council/shared/persona-llm";
 import { fetchEvidence } from "@/lib/server/evidence-fetcher";
-import { parseHistory } from "@/lib/council/history";
+import { parseHistory, type HistoryParseResult } from "@/lib/council/history";
+import { apiError } from "@/lib/api/errors";
 import type { ClaimOnChain } from "@/agents/council/shared/types";
 
 const MAX_EVIDENCE_CHARS = 8_000;
@@ -52,13 +53,37 @@ function personaQuotable(req: NextRequest): NextResponse | null {
   });
 }
 
+function invalidHistory(message: string): NextResponse {
+  const err = apiError("invalid_request", message, { field: "history" });
+  return NextResponse.json(err.body, {
+    status: err.status,
+    headers: { ...err.headers, "Cache-Control": "no-store" },
+  });
+}
+
+/** A repeated `history` is ambiguous, so it is refused rather than first-wins. */
+function readHistory(searchParams: URLSearchParams): HistoryParseResult {
+  const values = searchParams.getAll("history");
+  if (values.length > 1) return { ok: false, message: "history must be given at most once" };
+  return parseHistory(values[0] ?? null);
+}
+
+/**
+ * Refuse a malformed `history` before the paywall quotes or verifies a payment,
+ * so a caller never pays for a vote that could not use the history it sent.
+ */
+function historyRefusal(req: NextRequest): NextResponse | null {
+  const parsed = readHistory(req.nextUrl.searchParams);
+  return parsed.ok ? null : invalidHistory(parsed.message);
+}
+
 async function handler(req: NextRequest): Promise<NextResponse> {
   const { searchParams } = req.nextUrl;
   const claimId = Number(searchParams.get("claimId"));
   const slug = (searchParams.get("persona") ?? "").toLowerCase().trim();
-  const history = parseHistory(searchParams.get("history"));
+  const parsedHistory = readHistory(searchParams);
 
-  // A handler error means no settlement, so an unservicable request costs nothing.
+  // A handler error means no settlement, so an unservable request costs nothing.
   const persona = getPersonaBySlug(slug);
   if (!persona) return NextResponse.json({ error: `unknown persona '${slug}'` }, { status: 400 });
   if (!persona.promptBias) {
@@ -81,6 +106,10 @@ async function handler(req: NextRequest): Promise<NextResponse> {
     );
   }
   const payTo = payout.address;
+  // `beforeQuote` has already refused a malformed history; this only keeps the
+  // handler from ever voting on one, whatever wraps it.
+  if (!parsedHistory.ok) return invalidHistory(parsedHistory.message);
+  const history = parsedHistory.history;
 
   // Read the claim from chain. One `get_claim` through the generated bindings,
   // which returns a NAMED struct — the positional-tuple decoder this used to go
@@ -146,6 +175,7 @@ export const GET = tracedRoute(
   "api.council.vote",
   paidRoute("councilVote", handler, {
     payTo: personaAddress,
-    beforeQuote: personaQuotable,
+    // Persona payout first, so an unpayable persona keeps its 503.
+    beforeQuote: (req) => personaQuotable(req) ?? historyRefusal(req),
   }),
 );

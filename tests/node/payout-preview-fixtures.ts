@@ -23,16 +23,15 @@ import { usdcToUnits } from "../../lib/usdc";
 export const U = usdcToUnits;
 
 /**
- * StrKey-shaped recipients. Valid-looking on purpose: the preview's only
- * address-sensitive rule is "a leg with no recipient is not charged", and a
- * fixture that passed `""` everywhere could not tell that apart from a bug.
+ * Valid Stellar StrKeys. The preview's address-sensitive rule is that only a
+ * real account or contract recipient can accrue a fee.
  */
 export const PLATFORM_RECIPIENT =
-  "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+  "GB7RICBT3KM36Z5VDUFC63BYHTVZXM6IQZMWJ3LRNSM5RM63TRTJARRK";
 export const AGENT_OWNER_RECIPIENT =
-  "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBZ2Z";
+  "CADQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQP5KR";
 export const VIEWER =
-  "GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC5LM";
+  "GCIXSDPXXIJSLEVZSYFCZRNOD6GBFIFKNTEI6X2HC6LE65KUVYMGU4X5";
 
 /**
  * The claim snapshot the deployed contract writes for an attributed market: the

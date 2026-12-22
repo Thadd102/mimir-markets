@@ -1,80 +1,172 @@
-#`!llow(dead_code)]
-/// Deterministic squad pool reconciliation fixture bundle.
-///
-/// This module drives a single market through the full lifecycle — deposits on
-/// both sides, a partial withdrawal, resolution, fee accrual and pull claims —
-/// and then checks that total value is conserved against independently
-/// computed expected values.
-///
-/// The fixture is deterministic: fixed addresses, fixed amounts, fixed fee
-/// basis points, and a fixed ledger clock. No randomness and no external
-/// state is required.
+#![cfg(test)]
 
-/// This is a pure test module; it is only compiled under `test`.
+extern crate std;
 
-use crate::contract::{MimirSquad, MimirSquadClient};
-use crate::types::*;
-use soroban_sdk::symbol!;
-use soroban_sdk::testutils::{
-    AddressAsContract, AddressAsContractClient, AddressAsPayment, AddressAsPaymentClient,
-    Env, MockAuthorized, StellarAsset,
-};
-use soroban_sdk::{Address, Env as SorobanEnv};
+use soroban_sdk::testutils::Address as _;
+use soroban_sdk::Address;
 
-/// ---------------------------------------------------------------------------
-/// Fixture constants (deterministic)
-/// --------------------------------------------------------------------------
+use crate::test_common::{Fixture, DEFAULT_DURATION, USDC};
+use crate::types::{Error, BPS_DIVISOR, SIDE_A, SIDE_B};
 
-/// Fee basis points charged on winning profit only (200 baps = 2%).
-const FIE_BPS: u32 = 200;
+const FEE_BPS: u32 = 200;
+const ALICE_DEPOSIT_A: i128 = 100 * USDC;
+const BOB_DEPOSIT_A: i128 = 50 * USDC;
+const CAROL_DEPOSIT_B: i128 = 60 * USDC;
+const DAVE_DEPOSIT_B: i128 = 40 * USDC;
+const ALICE_WITHDRAW: i128 = 20 * USDC;
 
-/// Side constants (mirror the contract's public constants).
-const SIDE_A: u32 = 1;
-const SIDE_B: u32 = 2;
+#[test]
+fn reconciliation_fixture_conserves_escrow_across_lifecycle() {
+    let f = Fixture::new();
+    let captain = f.user(0);
+    let alice = f.user(200 * USDC);
+    let bob = f.user(200 * USDC);
+    let carol = f.user(200 * USDC);
+    let dave = f.user(200 * USDC);
+    let id = f.market(&captain, FEE_BPS);
 
-/// Deposits (atomic USDC, integer only).
-/// Side A: alice = 1,000,000, bob = 500,000.
-const ALICE_DEPOSIT_A: i128 = 1 000 000;
-const BOB_DEPOSIT_A: i128 = 500 000;
-/// Side B: carol = 600,000, dave = 400,000.
-const CAROL_DEPOSIT_B: i128 = 600 000;
-const DAVE_DEPOSIT_B: i128 = 400 000;
+    f.client()
+        .deposit(&alice, &id, &SIDE_A, &ALICE_DEPOSIT_A);
+    f.client().deposit(&bob, &id, &SIDE_A, &BOB_DEPOSIT_A);
+    f.client()
+        .deposit(&carol, &id, &SIDE_B, &CAROL_DEPOSIT_B);
+    f.client().deposit(&dave, &id, &SIDE_B, &DAVE_DEPOSIT_B);
 
-/// Partial withdrawal by alice before resolution.
-const ALICE_WITHDRAW: i128 = 200 000;
+    let deposited_total =
+        ALICE_DEPOSIT_A + BOB_DEPOSIT_A + CAROL_DEPOSIT_B + DAVE_DEPOSIT_B;
+    let after_deposits = f.client().get_market(&id);
+    assert_eq!(f.escrow_balance(), deposited_total);
+    assert_eq!(
+        after_deposits.pool_a,
+        ALICE_DEPOSIT_A + BOB_DEPOSIT_A
+    );
+    assert_eq!(
+        after_deposits.pool_b,
+        CAROL_DEPOSIT_B + DAVE_DEPOSIT_B
+    );
 
-/// --------------------------------------------------------------------------
-/// Helpers
-/// -------------------------------------------------------------------------
+    f.client()
+        .withdraw_before_deadline(&alice, &id, &SIDE_A, &ALICE_WITHDRAW);
 
-/// Set up a fresh environment with a mock USDC token and a initialized
-/// `MimirSquad` contract. Returns the contract client and the token client.
-fn setup() -> (
-    Env,
-    MimirSquadClient<'static>,
-    AddressAsContractClient<'static>,
-    AddressAsPaymentClient<'static>,
-    Address, // fee_recipient
-    Address, // oracle
-) {
-    let env = Env::default();
-    env.mock_all_authenticated();
+    let pot = deposited_total - ALICE_WITHDRAW;
+    let alice_principal = ALICE_DEPOSIT_A - ALICE_WITHDRAW;
+    let winner_pool = alice_principal + BOB_DEPOSIT_A;
+    let after_withdraw = f.client().get_market(&id);
+    assert_eq!(after_withdraw.pool_a, winner_pool);
+    assert_eq!(
+        after_withdraw.pool_b,
+        CAROL_DEPOSIT_B + DAVE_DEPOSIT_B
+    );
+    assert_eq!(f.escrow_balance(), pot);
+    assert_eq!(
+        f.token().balance(&alice),
+        200 * USDC - ALICE_DEPOSIT_A + ALICE_WITHDRAW
+    );
 
-    // Deploy the mock USDC token.
-    let token_admin = Address::generate(&testutils::Address);
-    let token_id = env.register_stellar_asset($token_admin, &impl);
-    let token = AddressAsContractClient::new(&env, &token_id);
-    let token_payment = AddressAsPaymentClient::new(&env, &token_id);
+    f.advance_by(DEFAULT_DURATION);
+    f.client().resolve(&id, &SIDE_A);
 
-    // Deploy the squad contract.
-    let contract_id = env.register_contract($MimirSquad,(&stellar_asset, ));
-    let client = MimirSquadClient::new(&env, &contract_id);
+    let resolved = f.client().get_market(&id);
+    assert!(resolved.resolved);
+    assert_eq!(resolved.result, SIDE_A);
+    assert_eq!(resolved.remaining_escrow, pot);
+    assert_eq!(f.escrow_balance(), pot);
 
-    let fee_recipient = Address::generate(&testutils::Address);
-    let oracle = Address::generate(&testutils::Address);
+    let alice_preview = f.client().preview_claim(&id, &SIDE_A, &alice);
+    let bob_losing_preview = f.client().preview_claim(&id, &SIDE_B, &bob);
+    assert_eq!(bob_losing_preview.net, 0);
 
-    // TODO: initialize with the real signature of the contract.
-    client.initialize(&token_id, &oracle, &fee_recipient);
+    let expected_alice_gross = pot * alice_principal / winner_pool;
+    let expected_alice_fee = (expected_alice_gross - alice_principal) * FEE_BPS as i128
+        / BPS_DIVISOR;
+    let expected_alice_net = expected_alice_gross - expected_alice_fee;
 
-    (env, client, token, token_payment, fee_recipient, oracle)
+    let alice_net = f.client().claim(&alice, &id, &SIDE_A);
+    assert_eq!(alice_net, alice_preview.net);
+    assert_eq!(alice_net, expected_alice_net);
+    assert_eq!(alice_net, 1_403_076_923);
+
+    let after_alice = f.client().get_market(&id);
+    let fees_after_alice = f.client().get_accrued_fees();
+    assert_eq!(fees_after_alice, expected_alice_fee);
+    assert_eq!(fees_after_alice, 12_307_692);
+    assert_eq!(
+        after_alice.remaining_escrow,
+        pot - expected_alice_gross
+    );
+    assert_eq!(
+        f.escrow_balance(),
+        after_alice.remaining_escrow + fees_after_alice
+    );
+
+    let expected_bob_gross = pot - expected_alice_gross;
+    let expected_bob_fee =
+        (expected_bob_gross - BOB_DEPOSIT_A) * FEE_BPS as i128 / BPS_DIVISOR;
+    let expected_bob_net = expected_bob_gross - expected_bob_fee;
+
+    let bob_net = f.client().claim(&bob, &id, &SIDE_A);
+    assert_eq!(bob_net, expected_bob_net);
+    assert_eq!(bob_net, 876_923_078);
+
+    let after_bob = f.client().get_market(&id);
+    let total_fees = f.client().get_accrued_fees();
+    assert_eq!(total_fees, expected_alice_fee + expected_bob_fee);
+    assert_eq!(total_fees, 19_999_999);
+    assert_eq!(after_bob.remaining_escrow, 0);
+    assert_eq!(after_bob.winner_claims, 2);
+
+    assert_eq!(alice_net + bob_net + total_fees, pot);
+    assert_eq!(f.escrow_balance(), total_fees);
+
+    let carol_err = f
+        .client()
+        .try_claim(&carol, &id, &SIDE_B)
+        .unwrap_err()
+        .unwrap();
+    let dave_err = f
+        .client()
+        .try_claim(&dave, &id, &SIDE_B)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(carol_err, Error::NotWinner);
+    assert_eq!(dave_err, Error::NotWinner);
+
+    assert_eq!(
+        f.token().balance(&carol),
+        200 * USDC - CAROL_DEPOSIT_B
+    );
+    assert_eq!(f.token().balance(&dave), 200 * USDC - DAVE_DEPOSIT_B);
+    assert_eq!(f.escrow_balance(), total_fees);
+}
+
+#[test]
+fn reconciliation_fixture_rejects_double_claim_after_settlement() {
+    let f = Fixture::new();
+    let captain = f.user(0);
+    let alice = f.user(200 * USDC);
+    let bob = f.user(200 * USDC);
+    let carol = f.user(200 * USDC);
+    let dave = f.user(200 * USDC);
+    let id = f.market(&captain, FEE_BPS);
+
+    f.client()
+        .deposit(&alice, &id, &SIDE_A, &ALICE_DEPOSIT_A);
+    f.client().deposit(&bob, &id, &SIDE_A, &BOB_DEPOSIT_A);
+    f.client()
+        .deposit(&carol, &id, &SIDE_B, &CAROL_DEPOSIT_B);
+    f.client().deposit(&dave, &id, &SIDE_B, &DAVE_DEPOSIT_B);
+    f.client()
+        .withdraw_before_deadline(&alice, &id, &SIDE_A, &ALICE_WITHDRAW);
+    f.advance_by(DEFAULT_DURATION);
+    f.client().resolve(&id, &SIDE_A);
+
+    let first = f.client().claim(&alice, &id, &SIDE_A);
+    let second = f.client().claim(&alice, &id, &SIDE_A);
+    assert!(first > 0);
+    assert_eq!(second, 0);
+    assert_eq!(f.client().get_market(&id).winner_claims, 1);
+    assert_eq!(
+        f.escrow_balance(),
+        f.client().get_market(&id).remaining_escrow + f.client().get_accrued_fees()
+    );
 }

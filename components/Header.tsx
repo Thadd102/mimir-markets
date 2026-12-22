@@ -12,6 +12,7 @@ import { shortenAddress } from "@/lib/constants";
 import { getExplorerAddressUrl } from "@/lib/stellar";
 import { Copy, ExternalLink, LogOut, Menu, X } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { isXmtpFeatureEnabled } from "@/lib/xmtp/config";
 import type { WalletSigningOperationRecord } from "@/lib/wallet-signing-coordinator";
 
@@ -356,6 +357,7 @@ export default function Header() {
             >
               {t("launchApp")}
             </Link>
+            <LanguageSwitcher className="focus-ring" />
             <ThemeToggle className="focus-ring" />
           </div>
         ) : (
@@ -381,6 +383,7 @@ export default function Header() {
                 );
               })}
 
+              <LanguageSwitcher className="focus-ring" />
               <ThemeToggle className="focus-ring" />
 
               {isConnected && address ? (
@@ -413,6 +416,7 @@ export default function Header() {
 
             {/* Mobile */}
             <div className="flex items-center gap-2 md:hidden">
+              <LanguageSwitcher className="focus-ring" />
               <ThemeToggle className="focus-ring" />
               {isConnected && address ? (
                 <WalletAccountMenu

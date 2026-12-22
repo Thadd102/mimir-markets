@@ -7,49 +7,47 @@ import {
 } from "../../lib/parked-payout";
 
 test("positive: a connected wallet with a non-zero parked balance shows the section", () => {
-  const result = evaluateParkedPayout(parkedPayoutFixture({ withdrawable: 10 }));
+  const amount = 12_345_678_901_234_567n;
+  const result = evaluateParkedPayout(parkedPayoutFixture({ withdrawable: amount }));
 
   assert.equal(result.visible, true);
-  assert.equal(result.amount, 10);
+  assert.equal(result.amount, amount);
 });
 
 test("negative: nothing parked hides the section", () => {
-  const result = evaluateParkedPayout(parkedPayoutFixture({ withdrawable: 0 }));
+  const result = evaluateParkedPayout(parkedPayoutFixture({ withdrawable: 0n }));
 
   assert.equal(result.visible, false);
-  assert.equal(result.amount, 0);
+  assert.equal(result.amount, 0n);
 });
 
 test("negative: a disconnected wallet never shows parked funds, however large", () => {
+  const amount = 42_500_000n;
   const result = evaluateParkedPayout(
-    parkedPayoutFixture({ address: null, withdrawable: 42.5 }),
+    parkedPayoutFixture({ address: null, withdrawable: amount }),
   );
 
-  // The amount is still reported (it is a real on-chain balance); only the
-  // section is suppressed, since there is no wallet here to withdraw into.
   assert.equal(result.visible, false);
-  assert.equal(result.amount, 42.5);
+  assert.equal(result.amount, amount);
 });
 
-test("negative: a negative or non-finite read is treated as zero, not a balance", () => {
-  for (const withdrawable of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
-    const result = evaluateParkedPayout(parkedPayoutFixture({ withdrawable }));
-    assert.equal(result.visible, false, `withdrawable=${withdrawable}`);
-    assert.equal(result.amount, 0, `withdrawable=${withdrawable}`);
-  }
+test("negative: a negative read is treated as zero, not a balance", () => {
+  const result = evaluateParkedPayout(parkedPayoutFixture({ withdrawable: -1n }));
+  assert.equal(result.visible, false);
+  assert.equal(result.amount, 0n);
 });
 
-test("boundary: any strictly positive amount is visible, including sub-cent dust", () => {
-  const result = evaluateParkedPayout(parkedPayoutFixture({ withdrawable: 0.0000001 }));
+test("boundary: one atomic unit is visible as sub-cent dust", () => {
+  const result = evaluateParkedPayout(parkedPayoutFixture({ withdrawable: 1n }));
 
   assert.equal(result.visible, true);
-  assert.equal(result.amount, 0.0000001);
+  assert.equal(result.amount, 1n);
 });
 
 test("fixture: defaults describe a connected wallet with nothing parked", () => {
   const fixture = parkedPayoutFixture();
 
   assert.equal(typeof fixture.address, "string");
-  assert.equal(fixture.withdrawable, 0);
+  assert.equal(fixture.withdrawable, 0n);
   assert.equal(evaluateParkedPayout(fixture).visible, false);
 });

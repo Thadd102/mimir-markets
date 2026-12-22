@@ -58,6 +58,7 @@ import { MIN_STAKE_USDC, unitsToUsdc, usdcToUnits } from "./usdc";
 import { normalizeCategoryId, ZERO_ADDRESS } from "./constants";
 import { guardChallenge, toCanonicalMode } from "./market-modes";
 import { checkWriteAllowed } from "./ops/flags";
+import { wrapStellarTransactionError } from "./settlement-retry";
 import {
   contractErrorFromRustError,
   contractReadErrorFromRustError,
@@ -75,7 +76,6 @@ import {
 import { availableCreatorLiquidityUnits } from "./payout";
 import { decodeHash32Hex } from "./content-hash";
 import { requireRoundingPolicyVersion } from "./rounding-policy";
-import { wrapStellarTransactionError } from "./settlement-retry";
 import { getDemoSecret } from "./demo-signers";
 import type { VSCacheFreshness } from "./vs-freshness";
 
@@ -140,7 +140,10 @@ export interface ClaimData {
   counter_position: string;
   resolution_url: string;
   creator_stake: number;
+  /** Exact atomic USDC as a decimal string (JSON-safe; the VS cache stringifies VSData). */
+  creator_stake_atomic?: string;
   total_challenger_stake: number;
+  total_challenger_stake_atomic?: string;
   reserved_creator_liability: number;
   available_creator_liability: number;
   deadline: number;
@@ -164,6 +167,7 @@ export interface ClaimData {
   first_challenger?: string;
   challenger_addresses?: string[];
   total_pot: number;
+  total_pot_atomic?: string;
   /** Hex of the oracle evidence hash — the on-chain reasoning trace. */
   evidence_hash?: string;
   /** Hex of the research context hash snapshotted at creation. */
@@ -208,7 +212,10 @@ export interface VSData {
   challengers?: ClaimChallenger[];
   counter_position?: string;
   creator_stake?: number;
+  /** Exact atomic USDC as a decimal string (JSON-safe; the VS cache stringifies VSData). */
+  creator_stake_atomic?: string;
   total_challenger_stake?: number;
+  total_challenger_stake_atomic?: string;
   reserved_creator_liability?: number;
   available_creator_liability?: number;
   winner_side?: ClaimData["winner_side"];
@@ -224,6 +231,7 @@ export interface VSData {
   visibility?: ClaimData["visibility"];
   is_private?: boolean;
   total_pot?: number;
+  total_pot_atomic?: string;
   challenger_addresses?: string[];
   remaining_escrow?: number;
   challenger_claims?: number;
@@ -291,7 +299,7 @@ export type TransactionLifecycleState =
 export interface VSFeedSnapshot {
   items: VSData[];
   cache: VSCacheFreshness | null;
-  nextCursor?: number | null;
+  nextCursor?: number | string | null;
 }
 
 export interface VSDetailSnapshot {
@@ -724,7 +732,9 @@ export function decodeClaim(
     counter_position: claim.counter_position,
     resolution_url: claim.resolution_url,
     creator_stake: creatorStakeUsdc,
+    creator_stake_atomic: claim.creator_stake.toString(),
     total_challenger_stake: totalChStakeUsdc,
+    total_challenger_stake_atomic: claim.total_challenger_stake.toString(),
     reserved_creator_liability: reservedUsdc,
     available_creator_liability: availLiab,
     deadline: Number(claim.deadline),
@@ -752,6 +762,7 @@ export function decodeClaim(
     first_challenger: addresses[0] ?? ZERO_ADDRESS,
     challenger_addresses: addresses,
     total_pot: creatorStakeUsdc + totalChStakeUsdc,
+    total_pot_atomic: (claim.creator_stake + claim.total_challenger_stake).toString(),
   };
 }
 
@@ -853,17 +864,17 @@ export async function getUserStats(
 export async function getPlatformStats(): Promise<{
   total_claims: number;
   total_resolved: number;
-  total_pool: number;
-  fees_accrued: number;
-  fees_claimed: number;
+  total_pool: bigint;
+  fees_accrued: bigint;
+  fees_claimed: bigint;
 }> {
   if (!isMarketConfigured()) {
     return {
       total_claims: 0,
       total_resolved: 0,
-      total_pool: 0,
-      fees_accrued: 0,
-      fees_claimed: 0,
+      total_pool: 0n,
+      fees_accrued: 0n,
+      fees_claimed: 0n,
     };
   }
   const tx = await marketReader().get_platform_stats();
@@ -874,9 +885,9 @@ export async function getPlatformStats(): Promise<{
   return {
     total_claims: Number(stats.total_claims),
     total_resolved: Number(stats.resolved),
-    total_pool: unitsToUsdc(stats.balance),
-    fees_accrued: unitsToUsdc(stats.fees_accrued),
-    fees_claimed: unitsToUsdc(stats.fees_claimed),
+    total_pool: stats.balance,
+    fees_accrued: stats.fees_accrued,
+    fees_claimed: stats.fees_claimed,
   };
 }
 
@@ -1017,18 +1028,18 @@ export async function cancelFeePolicy(
   return write;
 }
 
-/** Parked funds owed to `address` because a payout push failed. Display USDC. */
-export async function getWithdrawable(address: string): Promise<number> {
-  if (!isMarketConfigured()) return 0;
+/** Parked funds owed to `address` because a payout push failed, in atomic USDC. */
+export async function getWithdrawable(address: string): Promise<bigint> {
+  if (!isMarketConfigured()) return 0n;
   const tx = await marketReader().get_withdrawable({ who: address });
-  return unitsToUsdc(tx.result ?? 0n);
+  return unwrap<bigint>("get_withdrawable", tx.result) ?? 0n;
 }
 
-/** Accrued, unclaimed fees owed to `address`. Display USDC. */
-export async function getAccruedFees(address: string): Promise<number> {
-  if (!isMarketConfigured()) return 0;
+/** Accrued, unclaimed fees owed to `address`, in atomic USDC. */
+export async function getAccruedFees(address: string): Promise<bigint> {
+  if (!isMarketConfigured()) return 0n;
   const tx = await marketReader().get_accrued_fees({ who: address });
-  return unitsToUsdc(tx.result ?? 0n);
+  return unwrap<bigint>("get_accrued_fees", tx.result) ?? 0n;
 }
 
 /**
@@ -1041,9 +1052,9 @@ export async function quoteChallengerPayout(
   claimId: number,
   challenger: string,
 ): Promise<{
-  gross: number;
-  fee: number;
-  net: number;
+  gross: bigint;
+  fee: bigint;
+  net: bigint;
   claimed: boolean;
 } | null> {
   if (!isMarketConfigured()) return null;
@@ -1054,9 +1065,9 @@ export async function quoteChallengerPayout(
   const quote = unwrapOrNull<MimirMarket.PayoutQuote>(tx.result);
   if (!quote) return null;
   return {
-    gross: unitsToUsdc(quote.gross),
-    fee: unitsToUsdc(quote.fee),
-    net: unitsToUsdc(quote.net),
+    gross: quote.gross,
+    fee: quote.fee,
+    net: quote.net,
     claimed: quote.claimed,
   };
 }
@@ -1067,7 +1078,7 @@ export async function quoteChallengerPayoutVersioned(
   claimId: number,
   challenger: string,
   requiredVersion: number,
-): Promise<{ roundingPolicyVersion: number; gross: number; fee: number; net: number; claimed: boolean } | null> {
+): Promise<{ roundingPolicyVersion: number; gross: bigint; fee: bigint; net: bigint; claimed: boolean } | null> {
   requireRoundingPolicyVersion(requiredVersion);
   if (!isMarketConfigured()) return null;
   const tx = await marketReader().quote_payout_versioned({
@@ -1078,8 +1089,8 @@ export async function quoteChallengerPayoutVersioned(
   requireRoundingPolicyVersion(result.rounding_policy_version);
   return {
     roundingPolicyVersion: result.rounding_policy_version,
-    gross: unitsToUsdc(result.quote.gross), fee: unitsToUsdc(result.quote.fee),
-    net: unitsToUsdc(result.quote.net), claimed: result.quote.claimed,
+    gross: result.quote.gross, fee: result.quote.fee,
+    net: result.quote.net, claimed: result.quote.claimed,
   };
 }
 
@@ -1512,13 +1523,13 @@ export async function getSquadDeposit(
   marketId: number,
   side: number,
   who: string,
-): Promise<number> {
+): Promise<bigint> {
   const tx = await squadReader().get_deposit({
     market_id: BigInt(marketId),
     side,
     who,
   });
-  return unitsToUsdc(tx.result ?? 0n);
+  return unwrap<bigint>("get_deposit", tx.result) ?? 0n;
 }
 
 export async function hasSquadClaimed(
@@ -1538,7 +1549,7 @@ export async function previewSquadClaim(
   marketId: number,
   side: number,
   who: string,
-): Promise<{ gross: number; fee: number; net: number } | null> {
+): Promise<{ gross: bigint; fee: bigint; net: bigint } | null> {
   const tx = await squadReader().preview_claim({
     market_id: BigInt(marketId),
     side,
@@ -1547,9 +1558,9 @@ export async function previewSquadClaim(
   const preview = unwrapOrNull<MimirSquad.ClaimResult>(tx.result);
   if (!preview) return null;
   return {
-    gross: unitsToUsdc(preview.gross),
-    fee: unitsToUsdc(preview.fee),
-    net: unitsToUsdc(preview.net),
+    gross: preview.gross,
+    fee: preview.fee,
+    net: preview.net,
   };
 }
 
@@ -1860,6 +1871,27 @@ export function getVSTotalPot(vs: VSData) {
   return vs.stake_amount * (vs.opponent === ZERO_ADDRESS ? 1 : 2);
 }
 
+function atomicFrom(value: string | undefined): bigint | null {
+  if (typeof value !== "string" || !/^-?\d+$/.test(value)) return null;
+  return BigInt(value);
+}
+
+/** Total pot in exact atomic USDC, or null when the row carries no stake data. */
+export function getVSTotalPotAtomic(vs: VSData): bigint | null {
+  const total = atomicFrom(vs.total_pot_atomic);
+  if (total !== null) return total;
+  const creator = atomicFrom(vs.creator_stake_atomic);
+  const challengers = atomicFrom(vs.total_challenger_stake_atomic);
+  if (creator !== null && challengers !== null) return creator + challengers;
+  if (
+    typeof vs.creator_stake === "number" &&
+    typeof vs.total_challenger_stake === "number"
+  ) {
+    return usdcToUnits(vs.creator_stake) + usdcToUnits(vs.total_challenger_stake);
+  }
+  return null;
+}
+
 export function getVSSingleWinnerPayout(vs: VSData): number | null {
   if (!hasVSWinner(vs)) return 0;
 
@@ -2063,7 +2095,7 @@ export async function getUserClaimSummaries(
 
 /** @deprecated use getAllVSFast */
 export async function getAllVSSnapshot(
-  opts?: { forceRefresh?: boolean; cursor?: number; limit?: number }
+  opts?: { forceRefresh?: boolean; cursor?: number | string; limit?: number }
 ): Promise<VSFeedSnapshot> {
   // In the browser this MUST go through /api/vs (the indexed cache): simulating
   // two invocations per claim against the public Soroban RPC trips its
@@ -2080,7 +2112,10 @@ export async function getAllVSSnapshot(
     const data = await res.json();
     return { items: data.items ?? [], cache: data.cache ?? null, nextCursor: data.nextCursor ?? null };
   }
-  return getAllVSDirect(opts);
+  if (typeof opts?.cursor === "string") {
+    throw new Error("Opaque feed cursors must be used with the indexed API");
+  }
+  return getAllVSDirect({ cursor: opts?.cursor, limit: opts?.limit });
 }
 
 /** @deprecated use getUserVSFast */

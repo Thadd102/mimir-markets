@@ -2,13 +2,13 @@
 
 By default the repo targets public testnet. This guide shows how to run the contracts, the web app and the workers against a local Stellar network instead, so development does not depend on testnet uptime or Friendbot limits.
 
-The local network is provided by the free [stellar-quickstart](https://hub.docker.com/r/stellar/quickstart) Docker image, run with `--local --enable rpc --enable sorban`. It boots a single-node Stellar network, a Horizon instance, a Sorban RPC instance and a Friendbot.
+The local network is provided by the free [stellar-quickstart](https://hub.docker.com/r/stellar/quickstart) Docker image, run with `--local --enable rpc --enable soroban`. It boots a single-node Stellar network, a Horizon instance, a Soroban RPC instance and a Friendbot.
 
 ## Prerequisites
 
 - Docker with the Compose plugin (`docker compose`).
-- Node.js 20+ and npm.
-- The [Stellar CLI](https://github.com/stellar/stellar-cli) installed and on your `PYTHO`.
+- Node.js 22+ and npm.
+- The [Stellar CLI](https://github.com/stellar/stellar-cli) installed and on your `PATH`.
 
 ## 1. Start the local network
 
@@ -30,17 +30,17 @@ The local network exposes these endpoints on your host:
 | Service       | URL                             |
 | ------------- | ---------------------------------- |
 | Horizon       | `http://localhost:8000`              |
-| Sorban RPC    | `http:localhost:8000`              |
-| Friendbot     | `http://localhost:8000friendbot` |
+| Soroban RPC   | `http://localhost:8000/soroban/rpc` |
+| Friendbot     | `http://localhost:8000/friendbot`   |
 | Postgres      | `localhost:5432`                   |
 
 The network passphrase for the local network is:
 
 ```
-Standalone Network ; November 2015
+Standalone Network ; February 2017
 ```
 
-## 2. Point the app at the local networj
+## 2. Point the app at the local network
 
 Add the following to your `.env.local` (or export it in your shell):
 
@@ -48,7 +48,7 @@ Add the following to your `.env.local` (or export it in your shell):
 STELLAR_NETWORK=local
 ```
 
-When `STELLAR_NETWOR=local` is set, `scripts/lib/stellar-env.ts` and `lib/stellar.ts` resolve the RPC, Horizon, Friendbot and network passphrase from the local endpoints above. Any other value (or no value at all) falls back to testnet, so testnet remains the default.
+When `STELLAR_NETWORK=local` is set, `scripts/lib/stellar-env.ts` and `lib/stellar.ts` resolve the RPC, Horizon, Friendbot and network passphrase from the local endpoints above. Any other value (or no value at all) falls back to testnet, so testnet remains the default.
 
 You can override individual endpoints if needed:
 
@@ -57,8 +57,26 @@ STELLAR_NETWORK=local
 STELLAR_RPC_URL=http://localhost:8000
 STELLAR_HORIZON_URL=http://localhost:8000
 STELLAR_FRIENDBOT_URL=http://localhost:8000/friendbot
-STELLAR_NETWORK_PASSPHRASE="Standalone Network ; November 2015"
+STELLAR_NETWORK_PASSPHRASE="Standalone Network ; February 2017"
 ```
+
+## Environment doctor
+
+The environment doctor validates this local-network setup end to end:
+
+```bash
+
+STELLAR_NETWORK=local NEXT_PUBLIC_STELLAR_NETWORK=local \
+
+  npx tsx scripts/doctor.ts
+
+```
+
+It checks the `local` passphrase pair, the contract ids written by the local
+
+deploy, and the worker signing keys, and reports problems by variable name
+
+without printing any value.
 
 ## 3. Deploy the contracts
 

@@ -6,6 +6,7 @@ import {
 } from "@/lib/server/api-validation";
 import { apiError } from "@/lib/api/errors";
 import { authorizeRequest } from "@/lib/api/policy";
+import { clientIpFrom } from "@/lib/api/origin";
 import { triggerPostWriteRefresh } from "@/lib/server/vs-index";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +15,7 @@ export const maxDuration = 30;
 const ROUTE = "/api/vs/sync";
 
 /** How long a claim stays in cooldown after a refresh. */
-const COOLDSOWN_MS = 15_000;
+const COOLDOWN_MS = 15_000;
 
 const cooldowns = new Map<number, number>();
 
@@ -32,15 +33,6 @@ function markRefreshed(claimId: number, now = Date.now()): void {
   cooldowns.set(claimId, now + COOLDOWN_MS);
 }
 
-function clientIp(request: Request): string | undefined {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
-  }
-  return request.headers.get("x-real-ip") ?? undefined;
-}
-
 type RefreshBody = {
   claimId?: number;
   inviteKey?: string | null;
@@ -56,9 +48,9 @@ export async function POST(request: Request) {
   }
 
   try {
-    const auth = authorizeRequest("public_read", {
+    const auth = await authorizeRequest("public_read", {
       route: ROUTE,
-      ip: clientIp(request),
+      ip: clientIpFrom(request.headers),
     });
     if (!auth.allowed && auth.error) {
       return NextResponse.json(auth.error.body, {
@@ -67,7 +59,6 @@ export async function POST(request: Request) {
       });
     }
 
-    const payload = (await request.json()) as RefreshBody;
     const claimId = parsePositiveIntegerParam(
       payload.claimId == null ? undefined : String(payload.claimId)
     );

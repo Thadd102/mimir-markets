@@ -3,8 +3,59 @@
  * All UI money rendering for markets goes through here.
  */
 
+import { USDC_UNIT, formatAtomicUsdc } from "./usdc";
+
 function trimFixed(value: number, decimals: number): string {
   return value.toFixed(decimals).replace(/\.?0+$/, "");
+}
+
+function formatAtomicWholeAndHundredths(units: bigint | string): string {
+  const value = typeof units === "bigint" ? units : BigInt(units);
+  const sign = value < 0n ? "-" : "";
+  const absolute = value < 0n ? -value : value;
+  const hundredths = (absolute + 50_000n) / 100_000n;
+  const whole = hundredths / 100n;
+  const fraction = (hundredths % 100n).toString().padStart(2, "0");
+  const groupedWhole = whole.toLocaleString("en-US");
+  return `${sign}${groupedWhole}.${fraction}`;
+}
+
+/** Full display string for on-chain atomic USDC units. */
+export function formatUsdcAtomic(units: bigint | string): string {
+  let value: bigint;
+  try {
+    value = typeof units === "bigint" ? units : BigInt(units);
+  } catch {
+    return "0 USDC";
+  }
+  if (value === 0n) return "0 USDC";
+  const absolute = value < 0n ? -value : value;
+  if (absolute < 10n) return "<0.000001 USDC";
+  if (absolute < USDC_UNIT) {
+    return `${formatAtomicUsdc(value, 6)} USDC`;
+  }
+  return `${formatAtomicWholeAndHundredths(value)} USDC`;
+}
+
+/** Bare display string for on-chain atomic USDC units. */
+export function formatUsdcBareAtomic(units: bigint | string): string {
+  let value: bigint;
+  try {
+    value = typeof units === "bigint" ? units : BigInt(units);
+  } catch {
+    return "0";
+  }
+  if (value === 0n) return "0";
+  const sign = value < 0n ? "-" : "";
+  const absolute = value < 0n ? -value : value;
+  const hundredths = (absolute + 50_000n) / 100_000n;
+  if (hundredths === 0n) return "0";
+  const whole = hundredths / 100n;
+  const fraction = hundredths % 100n;
+  const groupedWhole = whole.toLocaleString("en-US");
+  if (fraction === 0n) return `${sign}${groupedWhole}`;
+  if (fraction % 10n === 0n) return `${sign}${groupedWhole}.${fraction / 10n}`;
+  return `${sign}${groupedWhole}.${fraction.toString().padStart(2, "0")}`;
 }
 
 /** Full display string with unit: "1,234.56 USDC", "<0.000001 USDC", "0 USDC". */

@@ -124,8 +124,14 @@ function envInt(raw: string | undefined, fallback: number): number {
 /** Stellar public Testnet. Mirrors `scripts/lib/stellar-env.ts`. */
 export const STELLAR_NETWORK = publicEnv("network") ?? "testnet";
 
+export const TESTNET_NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
+
 export const NETWORK_PASSPHRASE =
-  publicEnv("networkPassphrase") ?? "Test SDF Network ; September 2015";
+  publicEnv("networkPassphrase") ?? TESTNET_NETWORK_PASSPHRASE;
+
+export function getNetworkPassphrase(): string {
+  return publicEnv("networkPassphrase") ?? TESTNET_NETWORK_PASSPHRASE;
+}
 
 export function validateNetworkPassphrase() {
   if (!NETWORK_PASSPHRASE) throw new Error("Network passphrase is required");

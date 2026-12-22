@@ -29,6 +29,20 @@ npm run rollback:rehearsal:live
 
 Both commands exit 0 on success and 1 on any invariant violation.
 
+### Using the library from a script or test
+
+The public API is the barrel export in `lib/rollback/index.ts`. The import path is relative to the importing file, so it depends on where that file lives:
+
+```ts
+// From a script in scripts/ (as scripts/rollback-rehearsal.ts does):
+import { captureSnapshot, buildRollbackPlan, rehearse } from "../lib/rollback";
+
+// From a test in tests/node/ (as tests/node/rollback.test.ts does):
+import { captureSnapshot, buildRollbackPlan, rehearse } from "../../lib/rollback";
+```
+
+`tests/node/rollback-usage-example.test.ts` checks that both paths resolve to `lib/rollback` and that the imported names are real exports.
+
 ---
 
 ## How it works
@@ -188,6 +202,7 @@ Failures are always **actionable**: every failed step has a message explaining e
 ```bash
 # Run the rollback tests in isolation.
 node --import tsx --test tests/node/rollback.test.ts
+node --import tsx --test tests/node/rollback-usage-example.test.ts
 
 # Or run all node tests (includes rollback).
 npm run test:smoke
@@ -226,4 +241,5 @@ All tests are deterministic — no network, no filesystem, no real secrets.
 | `scripts/report-rollback-readiness.ts` | CLI for the readiness report |
 | `tests/node/rollback-readiness.test.ts` | Readiness report coverage |
 | `tests/node/rollback.test.ts` | Full test coverage |
+| `tests/node/rollback-usage-example.test.ts` | Keeps the usage example's import paths and named exports accurate |
 | `docs/ROLLBACK.md` | This document |

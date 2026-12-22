@@ -1,11 +1,11 @@
 "use client";
 
 import { motion, type HTMLMotionProps } from "framer-motion";
-import { useMemo } from "react";
+import { useId } from "react";
 
 interface ArtifactProps extends Omit<HTMLMotionProps<"div">, "children"> {
   children: React.ReactNode;
-  /** Serial number prefix (auto-generated if true, custom if string) */
+  /** Serial number label (deterministically derived from `id` or React `useId` if true, custom if non-empty string) */
   serial?: boolean | string;
   /** Watermark text overlay */
   watermark?: string;
@@ -16,9 +16,41 @@ interface ArtifactProps extends Omit<HTMLMotionProps<"div">, "children"> {
   className?: string;
 }
 
-function generateSerial(): string {
-  const hex = Math.random().toString(16).slice(2, 10).toUpperCase();
+function hashStableId(input: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Derive a deterministic dossier serial number (`PV-XXXXXXXX`) from a stable
+ * identifier such as an explicit `id` prop or React `useId()`, avoiding
+ * render-time randomness that breaks SSR hydration.
+ */
+export function deriveArtifactSerial(stableId: string): string {
+  const normalized = stableId.trim() || "artifact";
+  const hex = hashStableId(normalized).toString(16).toUpperCase().padStart(8, "0");
   return `PV-${hex}`;
+}
+
+/**
+ * Resolve the rendered serial label for an `Artifact` from its `serial` prop
+ * and a stable fallback identifier.
+ */
+export function resolveArtifactSerial(
+  serial: boolean | string | undefined,
+  stableId: string,
+): string | null {
+  if (serial === true) {
+    return deriveArtifactSerial(stableId);
+  }
+  if (typeof serial === "string" && serial.length > 0) {
+    return serial;
+  }
+  return null;
 }
 
 /**
@@ -36,10 +68,12 @@ export default function Artifact({
   className = "",
   ...props
 }: ArtifactProps) {
-  const serialNumber = useMemo(
-    () => (serial === true ? generateSerial() : serial || null),
-    [serial]
-  );
+  const generatedId = useId();
+  const stableId =
+    typeof props.id === "string" && props.id.trim().length > 0
+      ? props.id.trim()
+      : generatedId;
+  const serialNumber = resolveArtifactSerial(serial, stableId);
 
   return (
     <motion.div

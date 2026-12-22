@@ -283,3 +283,87 @@ test("aggregate order does not change the result", () => {
     computeConviction(positions),
   );
 });
+
+test("many small positions sum exactly in atomic units where float accumulation drifts", () => {
+  const count = 10_000;
+  const positions: ScoredPosition[] = [];
+  const payouts = new Map<number, bigint>();
+  let floatPnl = 0;
+
+  for (let i = 1; i <= count; i++) {
+    positions.push(
+      position({
+        claimId: i,
+        outcome: "win",
+        stakeUsdc: 0.1,
+        stakeUnits: 1_000_000n, // 0.1 USDC
+      }),
+    );
+    payouts.set(i, 3_000_000n); // 0.3 USDC
+    floatPnl += 0.3 - 0.1;
+  }
+
+  // Confirm the naive float path actually drifts on this exact input.
+  assert.notEqual(floatPnl, 2_000);
+
+  const stats = computeConviction(positions, payouts);
+  assert.equal(stats.realizedPnlUnits, 20_000_000_000n);
+  assert.equal(stats.realizedPnlUsdc, 2_000);
+  assert.equal(stats.volumeUnits, 10_000_000_000n);
+  assert.equal(stats.volumeUsdc, 1_000);
+});
+
+test("7-decimal stroop-level positions preserve exact atomic PnL and volume", () => {
+  const positions = [
+    position({ claimId: 1, outcome: "win", stakeUsdc: 0.0000001, stakeUnits: 1n }),
+    position({ claimId: 2, outcome: "win", stakeUsdc: 0.0000001, stakeUnits: 1n }),
+    position({ claimId: 3, outcome: "win", stakeUsdc: 0.0000001, stakeUnits: 1n }),
+    position({ claimId: 4, outcome: "refund", stakeUsdc: 5, stakeUnits: 50_000_000n }),
+    position({ claimId: 5, outcome: "pending", stakeUsdc: 5, stakeUnits: 50_000_000n }),
+  ];
+  const payouts = new Map<number, bigint>([
+    [1, 4n],
+    [2, 4n],
+    [3, 4n],
+  ]);
+
+  const stats = computeConviction(positions, payouts);
+  assert.equal(stats.realizedPnlUnits, 9n);
+  assert.equal(stats.realizedPnlUsdc, 0.0000009);
+  assert.equal(stats.volumeUnits, 3n);
+  assert.equal(stats.volumeUsdc, 0.0000003);
+});
+
+test("invalid negative or non-finite stakes and payouts throw RangeError", () => {
+  assert.throws(
+    () => computeConviction([position({ claimId: 1, outcome: "loss", stakeUsdc: -1 })]),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      computeConviction([
+        position({ claimId: 1, outcome: "loss", stakeUsdc: 1, stakeUnits: -1n }),
+      ]),
+    RangeError,
+  );
+  assert.throws(
+    () => computeConviction([position({ claimId: 1, outcome: "loss", stakeUsdc: Number.NaN })]),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      computeConviction(
+        [position({ claimId: 1, outcome: "win", stakeUsdc: 1 })],
+        new Map([[1, -5n]]),
+      ),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      computeConviction(
+        [position({ claimId: 1, outcome: "win", stakeUsdc: 1 })],
+        new Map([[1, Number.POSITIVE_INFINITY]]),
+      ),
+    RangeError,
+  );
+});

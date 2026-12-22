@@ -1,15 +1,18 @@
 //! Market lifecycle: create, deposit, withdraw, resolve, claim.
 
-use soroban_sdk::{Address, BytesN, Env, String};
+use soroban_sdk::xdr::ToXdr;
+use soroban_sdk::{Address, Env, String};
 
 use crate::escrow;
 use crate::events;
 use crate::storage;
 use crate::types::{
-    ClaimResult, Error, Market, PendingFeeRecipient, PendingOracle, SettlementReadiness,
-    BPS_DIVISOR, FEE_RECIPIENT_TIMELOCK_SECONDS, MAX_DURATION, MAX_FEE_BPS,
+    CancelPreview, ClaimResult, EntitlementPage, Error, Market, MigrationCompatibilityReport,
+    ParticipantEntitlement, PoolMigrationState, MIGRATION_REPORT_VERSION,
+    PendingFeeRecipient, PendingOracle, SettlementReadiness, BPS_DIVISOR,
+    FEE_RECIPIENT_TIMELOCK_SECONDS, MAX_DURATION, MAX_ENTITLEMENT_PAGE, MAX_FEE_BPS,
     MAX_PARTICIPANTS_PER_SIDE, MAX_QUESTION_BYTES, MAX_SQUAD_MEMBERS, MIN_DURATION,
-    ORACLE_TIMELOCK_SECONDS, RESULT_CANCELLED, SIDE_A, SIDE_B,
+    ORACLE_TIMELOCK_SECONDS, RESULT_CANCELLED, SETTLEMENT_MANIFEST_VERSION, SIDE_A, SIDE_B,
 };
 
 /// The fee on one winning claim: `floor(profit * fee_bps / BPS_DIVISOR)`.
@@ -148,6 +151,7 @@ pub fn initialize(
     escrow::require_usdc_decimals(env, &usdc)?;
     storage::mark_initialized(env);
     storage::set_config(env, &usdc, &oracle, &fee_recipient);
+    storage::extend_instance_ttl(env);
     Ok(())
 }
 
@@ -159,6 +163,7 @@ pub fn create_market(
     fee_bps: u32,
 ) -> Result<u64, Error> {
     captain.require_auth();
+    storage::extend_instance_ttl(env);
     if storage::is_paused(env) {
         return Err(Error::Paused);
     }
@@ -218,6 +223,7 @@ pub fn deposit(
     amount: i128,
 ) -> Result<(), Error> {
     participant.require_auth();
+    storage::extend_instance_ttl(env);
     if storage::is_paused(env) {
         return Err(Error::Paused);
     }
@@ -327,6 +333,7 @@ pub fn withdraw_before_deadline(
     amount: i128,
 ) -> Result<(), Error> {
     participant.require_auth();
+    storage::extend_instance_ttl(env);
     require_side(side)?;
 
     let mut market = storage::get_market(env, market_id)?;
@@ -390,6 +397,7 @@ pub fn withdraw_before_deadline(
 
 
 pub fn transition_deadline(env: &Env, market_id: u64) -> Result<(), Error> {
+    storage::extend_instance_ttl(env);
     let mut market = storage::get_market(env, market_id)?;
     if market.resolved {
         return Err(Error::Locked);
@@ -439,6 +447,7 @@ pub fn transition_deadline(env: &Env, market_id: u64) -> Result<(), Error> {
 
 pub fn resolve(env: &Env, market_id: u64, result: u32) -> Result<(), Error> {
     storage::oracle(env)?.require_auth();
+    storage::extend_instance_ttl(env);
 
     let mut market = storage::get_market(env, market_id)?;
     if market.resolved {
@@ -504,6 +513,7 @@ pub fn resolve(env: &Env, market_id: u64, result: u32) -> Result<(), Error> {
 pub fn cancel_market(env: &Env, market_id: u64) -> Result<(), Error> {
     let mut market = storage::get_market(env, market_id)?;
     market.captain.require_auth();
+    storage::extend_instance_ttl(env);
 
     if market.resolved {
         return Err(Error::AlreadyResolved);
@@ -570,6 +580,7 @@ pub fn claim(
     side: u32,
 ) -> Result<i128, Error> {
     participant.require_auth();
+    storage::extend_instance_ttl(env);
     require_side(side)?;
 
     let mut market = storage::get_market(env, market_id)?;
@@ -667,6 +678,7 @@ pub fn claim_parked_payout(
     side: u32,
 ) -> Result<i128, Error> {
     participant.require_auth();
+    storage::extend_instance_ttl(env);
     require_side(side)?;
 
     let amount = storage::payout_of(env, market_id, side, &participant);
@@ -686,6 +698,7 @@ pub fn claim_parked_payout(
 pub fn claim_fees(env: &Env) -> Result<i128, Error> {
     let recipient = storage::fee_recipient(env)?;
     recipient.require_auth();
+    storage::extend_instance_ttl(env);
 
     let amount = storage::accrued_fees(env);
     if amount <= 0 {
@@ -806,93 +819,60 @@ pub fn preview_claim_state(
     Ok(ClaimState::Claimable)
 }
 
-/// Pause or unpause new market creation and deposits.
-///
-/// The fee recipient is the pool's operations authority. Pause never gates
-/// withdrawals, claims or parked-payout retries: captors must always be able
-/// to exit, so `withdraw_before_deadline`, `claim`, `claim_parked_payout` and
-/// `claim_fees` never consult the flag.
-pub fn set_paused(env: &Env, paused: bool) -> Result<(), Error> {
-    storage::fee_recipient(env)?.require_auth();
-    storage::set_paused(env, paused);
-    Ok(())
-}
+/// Append a new depositor to the side's participant roster. The roster is what
+/// `get_entitlements_page` walks; it mirrors the deposit entries exactly.
+pub fn entitlements_page(
+    env: &Env,
+    market_id: u64,
+    offset: u32,
+    limit: u32,
+) -> Result<EntitlementPage, Error> {
+    // An unknown market is an explicit error, matching `get_market`, rather
+    // than an empty page that a caller could mistake for "no participants".
+    storage::get_market(env, market_id)?;
+    if limit > MAX_ENTITLEMENT_PAGE {
+        return Err(Error::PageTooLarge);
+    }
 
-/// Queue a fee-recipient rotation. The current fee recipient must authorize.
-/// The change is delayed so participants have notice before fee custody moves.
-pub fn queue_fee_recipient(env: &Env, new_recipient: Address) -> Result<(), Error> {
-    storage::fee_recipient(env)?.require_auth();
-    let executable_at = env
-        .ledger()
-        .timestamp()
-        .checked_add(FEE_RECIPIENT_TIMELOCK_SECONDS)
+    let side_a = storage::participants(env, market_id, SIDE_A);
+    let side_b = storage::participants(env, market_id, SIDE_B);
+    let total = side_a
+        .len()
+        .checked_add(side_b.len())
         .ok_or(Error::Overflow)?;
 
-    storage::set_pending_fee_recipient(
-        env,
-        &PendingFeeRecipient {
-            next: new_recipient,
-            executable_at,
-        },
-    );
-    Ok(())
-}
+    let start = offset.min(total);
+    let remaining = total - start;
+    let take = if limit == 0 {
+        remaining
+    } else {
+        limit.min(remaining)
+    };
 
-pub fn cancel_fee_recipient(env: &Env) -> Result<(), Error> {
-    storage::fee_recipient(env)?.require_auth();
-    if storage::pending_fee_recipient(env).is_none() {
-        return Err(Error::NoFeeRecipientQueued);
+    let mut items: soroban_sdk::Vec<ParticipantEntitlement> = soroban_sdk::Vec::new(env);
+    let mut cursor = start;
+    while cursor < start + take {
+        // Roster order is SIDE_A, then SIDE_B, each in deposit order. The same
+        // `offset` over unchanged state always restarts at the same record.
+        let (side, index) = if cursor < side_a.len() {
+            (SIDE_A, cursor)
+        } else {
+            (SIDE_B, cursor - side_a.len())
+        };
+        let participant = if side == SIDE_A {
+            side_a.get(index)
+        } else {
+            side_b.get(index)
+        }
+        .ok_or(Error::Overflow)?;
+        items.push_back(entitlement(env, market_id, side, &participant)?);
+        cursor += 1;
     }
-    storage::clear_pending_fee_recipient(env);
-    Ok(())
-}
 
-/// Permissionless once the timelock has elapsed. Accrued but unclaimed fees
-/// follow the recipient address, so they pay the new recipient after rotation.
-pub fn execute_fee_recipient(env: &Env) -> Result<(), Error> {
-    let queued = storage::pending_fee_recipient(env).ok_or(Error::NoFeeRecipientQueued)?;
-    if env.ledger().timestamp() < queued.executable_at {
-        return Err(Error::Timelocked);
-    }
-    storage::set_fee_recipient(env, &queued.next);
-    storage::clear_pending_fee_recipient(env);
-    Ok(())
-}
-
-/// Versioned digest binding a resolved market's settlement state, so an
-/// off-chain manifest can be checked against the authoritative on-chain state.
-pub fn settlement_manifest(env: &Env, market_id: u64) -> Result<(u32, BytesN<32>), Error> {
-    let market = storage::get_market(env, market_id)?;
-    if !market.resolved {
-        return Err(Error::NotClaimable);
-    }
-    Ok((
-        SETTLEMENT_MANIFEST_VERSION,
-        settlement_manifest_digest(env, market_id, &market),
-    ))
-}
-
-/// Read-only settlement readiness. Never mutates state.
-pub fn settlement_readiness(env: &Env, market_id: u64) -> Result<SettlementReadiness, Error> {
-    let market = storage::get_market(env, market_id)?;
-    let now = env.ledger().timestamp();
-    Ok(SettlementReadiness {
-        resolved: market.resolved,
-        oracle_ready: market.resolved || now >= market.deadline,
-        withdrawal_open: !market.resolved && now < market.deadline,
-        remaining_escrow: market.remaining_escrow,
-    })
-}
-
-/// Read-only settlement readiness. Never mutates state.
-pub fn settlement_readiness(env: &Env, market_id: u64) -> Result<SettlementReadiness, Error> {
-    let market = storage::get_market(env, market_id)?;
-    let now = env.ledger().timestamp();
-    Ok(SettlementReadiness {
-        resolved: market.resolved,
-        oracle_ready: market.resolved || now >= market.deadline,
-        withdrawal_open: !market.resolved && now < market.deadline,
-        remaining_escrow: market.remaining_escrow,
+    Ok(EntitlementPage {
+        items,
+        offset: start,
+        total,
     })
 }
 
@@ -920,16 +900,6 @@ fn entitlement(
         net: preview.net,
         claimed,
     })
-}
-
-/// Pause or unpause new deposits and market creation. Withdrawals, claims and
-/// parked-payout retries never consult the flag, so pausing can never trap
-/// funds. The fee recipient administers the switch, mirroring the operational
-/// role that already receives accruals.
-pub fn set_paused(env: &Env, paused: bool) -> Result<(), Error> {
-    storage::fee_recipient(env)?.require_auth();
-    storage::set_paused(env, paused);
-    Ok(())
 }
 
 /// Versioned settlement manifest for a resolved market: the version tag plus
@@ -963,6 +933,7 @@ pub fn settlement_readiness(env: &Env, market_id: u64) -> Result<SettlementReadi
 /// the change is timelocked, so accruals cannot be redirected instantly.
 pub fn queue_fee_recipient(env: &Env, new_recipient: Address) -> Result<(), Error> {
     storage::fee_recipient(env)?.require_auth();
+    storage::extend_instance_ttl(env);
     let executable_at = env
         .ledger()
         .timestamp()
@@ -986,6 +957,7 @@ pub fn queue_fee_recipient(env: &Env, new_recipient: Address) -> Result<(), Erro
 
 pub fn cancel_fee_recipient(env: &Env) -> Result<(), Error> {
     storage::fee_recipient(env)?.require_auth();
+    storage::extend_instance_ttl(env);
     if storage::pending_fee_recipient(env).is_none() {
         return Err(Error::NoFeeRecipientQueued);
     }
@@ -996,6 +968,7 @@ pub fn cancel_fee_recipient(env: &Env) -> Result<(), Error> {
 
 /// Permissionless once the timelock has elapsed.
 pub fn execute_fee_recipient(env: &Env) -> Result<(), Error> {
+    storage::extend_instance_ttl(env);
     let queued = storage::pending_fee_recipient(env).ok_or(Error::NoFeeRecipientQueued)?;
     if env.ledger().timestamp() < queued.executable_at {
         return Err(Error::Timelocked);
@@ -1011,11 +984,66 @@ pub fn execute_fee_recipient(env: &Env) -> Result<(), Error> {
     Ok(())
 }
 
+/// Read-only migration compatibility report for one live squad pool.
+///
+/// Classifies the pool and reports the liabilities an upgrade must preserve,
+/// without moving funds or writing storage. Resolution does not change a
+/// pool's liabilities: the same `remaining_escrow` (or, before resolution, the
+/// pool totals) backs every outstanding claim afterwards.
+pub fn migration_compatibility_report(
+    env: &Env,
+    market_id: u64,
+) -> Result<MigrationCompatibilityReport, Error> {
+    let market = storage::get_market(env, market_id)?;
+    let total = market
+        .pool_a
+        .checked_add(market.pool_b)
+        .ok_or(Error::Overflow)?;
+
+    let state = if !market.resolved {
+        PoolMigrationState::Unresolved
+    } else if market.remaining_escrow == 0 {
+        PoolMigrationState::Settled
+    } else if market.result == RESULT_CANCELLED {
+        PoolMigrationState::Cancelled
+    } else {
+        PoolMigrationState::PartiallyClaimed
+    };
+
+    // Before resolution every deposit is still owned by a user (and remains
+    // withdrawable until the deadline); after resolution only the remaining
+    // escrow is owed.
+    let outstanding_user_liability = if market.resolved {
+        market.remaining_escrow
+    } else {
+        total
+    };
+
+    let compatible = assert_market_conservation(&market).is_ok()
+        && outstanding_user_liability >= 0
+        && outstanding_user_liability <= total;
+
+    Ok(MigrationCompatibilityReport {
+        version: MIGRATION_REPORT_VERSION,
+        market_id,
+        state,
+        resolved: market.resolved,
+        result: market.result,
+        pool_a: market.pool_a,
+        pool_b: market.pool_b,
+        remaining_escrow: market.remaining_escrow,
+        outstanding_user_liability,
+        winner_claims: market.winner_claims,
+        compatible,
+    })
+}
+
 /// Queue an oracle rotation. The current oracle must authorize — there is no
 /// separate owner role on the squad pool. The change is delayed so depositors
 /// have notice before settlement authority moves.
 pub fn queue_oracle(env: &Env, new_oracle: Address) -> Result<(), Error> {
     storage::oracle(env)?.require_auth();
+    storage::extend_instance_ttl(env);
     let executable_at = env
         .ledger()
         .timestamp()
@@ -1039,6 +1067,7 @@ pub fn queue_oracle(env: &Env, new_oracle: Address) -> Result<(), Error> {
 
 pub fn cancel_oracle(env: &Env) -> Result<(), Error> {
     storage::oracle(env)?.require_auth();
+    storage::extend_instance_ttl(env);
     if storage::pending_oracle(env).is_none() {
         return Err(Error::NothingQueued);
     }
@@ -1049,6 +1078,7 @@ pub fn cancel_oracle(env: &Env) -> Result<(), Error> {
 
 /// Permissionless once the timelock has elapsed.
 pub fn execute_oracle(env: &Env) -> Result<(), Error> {
+    storage::extend_instance_ttl(env);
     let queued = storage::pending_oracle(env).ok_or(Error::NothingQueued)?;
     if env.ledger().timestamp() < queued.executable_at {
         return Err(Error::Timelocked);
@@ -1061,5 +1091,22 @@ pub fn execute_oracle(env: &Env) -> Result<(), Error> {
         previous,
     }
     .publish(env);
+    Ok(())
+}
+
+/// Toggle the squad pause flag. The current oracle must authorize.
+///
+/// Pausing halts new markets (`create_market`) and new deposits (`deposit`),
+/// while leaving withdrawals (`withdraw_before_deadline`) and claims (`claim`,
+/// `claim_parked_payout`) unaffected so committed funds are never stranded.
+/// Publishes [`events::PauseChanged`] only when the flag actually changes.
+pub fn set_paused(env: &Env, paused: bool) -> Result<(), Error> {
+    storage::oracle(env)?.require_auth();
+    storage::extend_instance_ttl(env);
+    if storage::is_paused(env) == paused {
+        return Ok(());
+    }
+    storage::set_paused(env, paused);
+    events::PauseChanged { paused }.publish(env);
     Ok(())
 }

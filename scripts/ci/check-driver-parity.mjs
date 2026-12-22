@@ -53,6 +53,8 @@ const corpus = [
   "contracts-soroban/mimir-squad/Cargo.toml",
   "tests/node/ci-path-scope.test.ts",
   "scripts/ci/changed-paths.mjs",
+  "scripts/ci/check-contract-modules.mjs",
+  "scripts/ci/contract-modules-allowlist.json",
   ".github/workflows/ci.yml",
   ".env.example",
   ".nvmrc",

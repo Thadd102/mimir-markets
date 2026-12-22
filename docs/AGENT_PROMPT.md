@@ -172,6 +172,8 @@ set_oracle / transfer_ownership                           // owner-gated
 queue_fee_policy / cancel_fee_policy / execute_fee_policy  // timelocked; execute is permissionless
 ```
 
+The configured `platform_recipient` and any supplied `agent_owner_recipient` must be canonical Stellar StrKeys: a valid uppercase `G…` account or `C…` contract address. Empty/null means no recipient only when the corresponding fee is zero; a non-zero fee requires a valid recipient. Malformed, lowercase, and EVM zero-address values are invalid.
+
 A rematch is a `create_claim` with `parent_id` set, not a separate entry point.
 
 ### Payout logic

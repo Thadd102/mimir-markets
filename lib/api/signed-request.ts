@@ -120,6 +120,7 @@ export type SignedRequestRejection =
   | "invalid_request"
   | "payload_too_large"
   | "request_expired"
+  | "clock_skew"
   | "nonce_reused"
   | "invalid_signature"
   | "forbidden";
@@ -199,7 +200,7 @@ export function verifySignedRequest(args: VerifySignedRequestArgs): VerifyResult
     return { ok: false, reason: "request_expired", detail: "request is too old" };
   }
   if (envelope.timestamp - now > CLOCK_SKEW_MS) {
-    return { ok: false, reason: "request_expired", detail: "request timestamp is in the future" };
+    return { ok: false, reason: "clock_skew", detail: "request timestamp is in the future" };
   }
   if (args.usedNonces.has(envelope.nonce)) {
     return { ok: false, reason: "nonce_reused", detail: "nonce already used" };

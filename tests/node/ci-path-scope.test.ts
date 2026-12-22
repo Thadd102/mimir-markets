@@ -82,6 +82,16 @@ test("root manifests fan out to every tier that claims them", () => {
   assert.deepEqual(tiersOf("tsconfig.json"), ["agents", "app"]);
 });
 
+test("the contract module guard and its allowlist also re-run the contracts job", () => {
+  // The contracts job runs scripts/ci/check-contract-modules.mjs before cargo
+  // test; scripts/ alone would only select the node tests.
+  for (const file of ["scripts/ci/check-contract-modules.mjs", "scripts/ci/contract-modules-allowlist.json"]) {
+    assert.deepEqual(tiersOf(file), ["contracts", "tests"], `${file} must enable contracts and tests`);
+  }
+  // Other scripts stay tests-only.
+  assert.deepEqual(tiersOf("scripts/ci/changed-paths.mjs"), ["tests"]);
+});
+
 test("doc-only changes enable nothing but never fail the path job", () => {
   for (const doc of ["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "docs/STELLAR_NETWORK.md", "docs/ops/runbook.md"]) {
     const scope = scopesForPaths([doc]);

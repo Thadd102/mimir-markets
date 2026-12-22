@@ -1,6 +1,47 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildCSP, parseCSP, validateCSP, FAIL_CLOSED_CSP, SECURITY_HEADERS } from "../../lib/csp";
+import { createHash } from "node:crypto";
+import {
+  buildCSP,
+  buildReportOnlyCSP,
+  parseCSP,
+  validateCSP,
+  validateReportOnlyCSP,
+  FAIL_CLOSED_CSP,
+  SECURITY_HEADERS,
+  THEME_BOOTSTRAP_SCRIPT_HASH,
+} from "../../lib/csp";
+import { buildThemeBootstrapScript } from "../../lib/theme-bootstrap";
+import { THEME_STORAGE_KEY as SCRIPT_THEME_KEY } from "../../lib/theme-bootstrap-script.js";
+import { THEME_STORAGE_KEY } from "../../lib/theme";
+
+const cspConfig = require("../../lib/csp-config.js") as {
+  buildCSP: () => string;
+  buildReportOnlyCSP: () => string;
+  THEME_BOOTSTRAP_SCRIPT_HASH: string;
+  SECURITY_HEADERS: Record<string, string>;
+};
+
+/** Directive-level diff between two CSP header strings, for drift failures. */
+function cspDirectiveDiff(expected: string, actual: string): string[] {
+  const expectedMap = parseCSP(expected);
+  const actualMap = parseCSP(actual);
+  const diffs: string[] = [];
+  for (const name of new Set([...expectedMap.keys(), ...actualMap.keys()])) {
+    const expectedValues = expectedMap.get(name);
+    const actualValues = actualMap.get(name);
+    if (expectedValues === undefined) {
+      diffs.push(`${name}: only in CommonJS config (${actualValues?.join(" ")})`);
+    } else if (actualValues === undefined) {
+      diffs.push(`${name}: only in lib/csp (${expectedValues.join(" ")})`);
+    } else if (expectedValues.join(" ") !== actualValues.join(" ")) {
+      diffs.push(
+        `${name}: lib/csp=[${expectedValues.join(" ")}] csp-config.js=[${actualValues.join(" ")}]`,
+      );
+    }
+  }
+  return diffs;
+}
 
 /**
  * CSP validation matrix — positive, negative, boundary, failure, regression.
@@ -165,4 +206,70 @@ test("regression: CSP validation rejects object-src self (must be none)", () => 
   const result = validateCSP(bad);
   assert.equal(result.valid, false);
   assert.ok(result.errors.some(e => e.includes("object-src")));
+});
+
+test("regression: CommonJS CSP config matches lib/csp directives", () => {
+  const expected = buildCSP();
+  const actual = cspConfig.buildCSP();
+  const diffs = cspDirectiveDiff(expected, actual);
+  assert.deepEqual(diffs, [], `CSP drift between lib/csp.ts and lib/csp-config.js:\n${diffs.join("\n")}`);
+  assert.equal(actual, expected);
+  assert.equal(cspConfig.SECURITY_HEADERS["Content-Security-Policy"], expected);
+});
+
+test("regression: CommonJS report-only CSP matches lib/csp", () => {
+  const expected = buildReportOnlyCSP();
+  const actual = cspConfig.buildReportOnlyCSP();
+  assert.deepEqual(cspDirectiveDiff(expected, actual), []);
+  assert.equal(cspConfig.SECURITY_HEADERS["Content-Security-Policy-Report-Only"], expected);
+  assert.equal(SECURITY_HEADERS["Content-Security-Policy-Report-Only"], expected);
+  assert.equal(cspConfig.THEME_BOOTSTRAP_SCRIPT_HASH, THEME_BOOTSTRAP_SCRIPT_HASH);
+});
+
+test("positive: report-only CSP pins the hash of the exact script the layout renders", () => {
+  assert.equal(SCRIPT_THEME_KEY, THEME_STORAGE_KEY, "bootstrap script reads the app's theme key");
+  const rendered = buildThemeBootstrapScript();
+  const hash = `sha256-${createHash("sha256").update(rendered).digest("base64")}`;
+  assert.equal(THEME_BOOTSTRAP_SCRIPT_HASH, hash);
+
+  const csp = buildReportOnlyCSP();
+  const result = validateReportOnlyCSP(csp);
+  assert.equal(result.valid, true, result.errors.join("; "));
+  assert.deepEqual(parseCSP(csp).get("script-src"), ["'self'", `'${hash}'`]);
+});
+
+test("regression: only script-src differs between the enforced and report-only CSP", () => {
+  const enforced = parseCSP(buildCSP());
+  const reportOnly = parseCSP(buildReportOnlyCSP());
+  // Enforced script-src is unchanged until nonces are wired (#1205).
+  assert.deepEqual(enforced.get("script-src"), ["'self'", "'unsafe-inline'"]);
+  assert.deepEqual(cspDirectiveDiff(buildCSP(), buildReportOnlyCSP()), [
+    `script-src: lib/csp=['self' 'unsafe-inline'] csp-config.js=['self' '${THEME_BOOTSTRAP_SCRIPT_HASH}']`,
+  ]);
+  assert.equal(reportOnly.size, enforced.size);
+});
+
+test("failure: report-only validation rejects unsafe-inline or a stale theme hash", () => {
+  const withInline = buildReportOnlyCSP().replace(
+    `script-src 'self' '${THEME_BOOTSTRAP_SCRIPT_HASH}'`,
+    `script-src 'self' '${THEME_BOOTSTRAP_SCRIPT_HASH}' 'unsafe-inline'`,
+  );
+  assert.ok(validateReportOnlyCSP(withInline).errors.some((e) => e.includes("unsafe-inline")));
+
+  const stale = buildReportOnlyCSP().replace(
+    THEME_BOOTSTRAP_SCRIPT_HASH,
+    "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  );
+  assert.ok(validateReportOnlyCSP(stale).errors.some((e) => e.includes("theme bootstrap hash")));
+});
+
+test("boundary: directive diff names the drifted directive and both value sets", () => {
+  const drifted = buildCSP().replace("object-src 'none'", "object-src 'self'");
+  const diffs = cspDirectiveDiff(buildCSP(), drifted);
+  assert.deepEqual(diffs, ["object-src: lib/csp=['none'] csp-config.js=['self']"]);
+
+  const missing = buildCSP().replace("; media-src 'self'", "");
+  assert.deepEqual(cspDirectiveDiff(buildCSP(), missing), [
+    "media-src: only in lib/csp ('self')",
+  ]);
 });

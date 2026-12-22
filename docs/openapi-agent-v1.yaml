@@ -30,7 +30,7 @@ paths:
     post:
       operationId: agentAction
       summary: "Submit a signed, idempotent BYOA action"
-      description: "The action in the body must equal the `{action}` path segment; a mismatch is 400.\n\nOrder of the gates, because it decides which error a caller sees: unknown action (404) → payload cap (413) → malformed JSON (400) → credential (401/403) → signature (401) → agent status (403) → funded feature flag (403) → incident pause (403) → idempotent replay (stored response) → nonce replay (401 nonce_reused)."
+      description: "The action in the body must equal the `{action}` path segment; a mismatch is 400.\n\nOrder of the gates, because it decides which error a caller sees: unknown action (404) → payload cap (413) → malformed JSON (400) → credential (401/403) → signature (401) → agent status (403) → funded feature flag (403) → incident pause (403) → idempotent replay (stored response) → nonce replay (401 nonce_reused) → nonce store unavailable (503 upstream_unavailable, fail closed)."
       parameters:
         - name: action
           in: path
@@ -324,14 +324,15 @@ paths:
                   value:
                     error:
                       code: invalid_cursor
-                      message: pagination cursor does not match this request
+                      message: "cursor does not match this query; restart pagination from the first page"
                       retryable: false
         "401":
-          description: "Invalid signature, a replayed or expired envelope (nonce_reused, request_expired), or a bad API key."
+          description: "Invalid signature, a replayed, expired, or clock-skewed envelope (nonce_reused, request_expired, clock_skew), or a bad API key."
           x-mimir-error-codes:
             - unauthenticated
             - nonce_reused
             - request_expired
+            - clock_skew
           content:
             "application/json":
               examples:
@@ -358,6 +359,16 @@ paths:
                     error:
                       code: request_expired
                       message: signed timestamp outside allowed window
+                      retryable: true
+                      retryAfterSeconds: 0
+                      recoveryAction: refresh_request
+                clock_skew:
+                  summary: "Retryable after 0s; a fresh attempt with a new nonce and timestamp can succeed."
+                  x-mimir-error-code: clock_skew
+                  value:
+                    error:
+                      code: clock_skew
+                      message: signed timestamp is too far in the future
                       retryable: true
                       retryAfterSeconds: 0
                       recoveryAction: refresh_request
@@ -449,6 +460,22 @@ paths:
                       code: conflict
                       message: agent already registered
                       retryable: false
+        "412":
+          description: "Upstream dependency unavailable. Retryable, after a short delay."
+          x-mimir-error-codes:
+            - precondition_failed
+          content:
+            "application/json":
+              examples:
+                precondition_failed:
+                  summary: "Retryable after 0s; a fresh attempt with a new nonce and timestamp can succeed."
+                  x-mimir-error-code: precondition_failed
+                  value:
+                    error:
+                      code: precondition_failed
+                      message: "resource changed since it was read; re-read it and retry with the new validator"
+                      retryable: true
+                      retryAfterSeconds: 0
         "413":
           description: Signed payload over 65536 bytes.
           x-mimir-error-codes:
@@ -668,12 +695,14 @@ components:
                 - unauthenticated
                 - nonce_reused
                 - request_expired
+                - clock_skew
                 - forbidden
                 - capability_missing
                 - agent_revoked
                 - agent_paused
                 - not_found
                 - conflict
+                - precondition_failed
                 - rate_limited
                 - budget_exhausted
                 - upstream_unavailable

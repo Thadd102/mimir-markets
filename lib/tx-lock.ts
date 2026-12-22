@@ -16,6 +16,8 @@
  * wallet approval windows do not accidentally expire the lock.
  */
 
+import { createCryptoRandomUuid } from "./crypto-random-id";
+
 /**
  * Maximum time a lock is considered alive. After this, any tab may steal it.
  * 30 s covers the wallet approval prompt plus a Stellar ledger close (~5 s) with
@@ -33,11 +35,11 @@ interface LockEntry {
   ts: number;
 }
 
-/** Per-tab stable identifier (unique per tab, survives re-renders). */
+/** Per-tab stable crypto-random identifier (survives re-renders). */
 let _tabId: string | null = null;
 function getTabId(): string {
   if (!_tabId) {
-    _tabId = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    _tabId = createCryptoRandomUuid();
   }
   return _tabId;
 }

@@ -1,4 +1,4 @@
-/*
+/**
  * Parse and validate the query params that pre-fill a
  * challenge ticket from the pending-mirror list.
  *
@@ -18,7 +18,7 @@ export type ChallengeSide = "yes" | "no";
 export interface MirrorPrefill {
   /** The side to pre-select, if valid. */
   side?: ChallengeSide;
-  /** The amount to pre-fill, already clamped. */
+  /** The exact 7-decimal USDC amount to pre-fill, already clamped in atomic units. */
   amount?: number;
 }
 
@@ -26,6 +26,12 @@ export interface MirrorPrefillInput {
   side?: string | null;
   amount?: string | number | null;
 }
+
+/** Stellar Testnet USDC SAC decimals (7, not 6). */
+const USDC_DECIMALS = 7;
+
+/** 1 USDC in atomic units (10^7). */
+const USDC_UNIT = 10_000_000n;
 
 /**
  * The maximum amount a mirror link may pre-fill.
@@ -36,7 +42,12 @@ export interface MirrorPrefillInput {
  */
 export const DEFAULT_PER_MARKET_USDC = 2;
 
-const MIN_AMOUNT_USDC = 0.01;
+const DEFAULT_PER_MARKET_ATOMIC = BigInt(DEFAULT_PER_MARKET_USDC) * USDC_UNIT;
+
+/** Minimum pre-fillable stake in atomic units (0.01 USDC). */
+const MIN_AMOUNT_ATOMIC = 100_000n;
+
+const EXACT_USDC_PATTERN = /^\d+(?:\.\d{1,7})?$/;
 
 function normalizeSide(raw: unknown): ChallengeSide | undefined {
   if (typeof raw !== "string") return undefined;
@@ -46,33 +57,58 @@ function normalizeSide(raw: unknown): ChallengeSide | undefined {
   return undefined;
 }
 
-function parseAmount(raw: unknown): number | undefined {
+/**
+ * Parse a non-negative decimal USDC value into exact 7-decimal atomic units.
+ *
+ * Rejects exponent notation (e.g. `1e2`, `1e-5`), more than 7 fractional
+ * digits, signs, non-decimal prefixes, and non-finite numbers instead of
+ * passing untrusted input through `Number(...)`.
+ */
+function parseUsdcAtomicAmount(raw: unknown): bigint | undefined {
+  let normalized: string;
   if (typeof raw === "number") {
-    return Number.isFinite(raw) ? raw : undefined;
+    if (!Number.isFinite(raw) || raw < 0) return undefined;
+    normalized = String(raw);
+  } else if (typeof raw === "string") {
+    normalized = raw.trim();
+  } else {
+    return undefined;
   }
-  if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : undefined;
+
+  if (!EXACT_USDC_PATTERN.test(normalized)) return undefined;
+  const [whole, fraction = ""] = normalized.split(".");
+  return BigInt(whole) * USDC_UNIT + BigInt(fraction.padEnd(USDC_DECIMALS, "0"));
+}
+
+function atomicToUsdcNumber(atomic: bigint): number {
+  return Number(atomic) / Number(USDC_UNIT);
+}
+
+function resolvePerMarketCapAtomic(raw: unknown): bigint {
+  const parsed = parseUsdcAtomicAmount(raw);
+  if (parsed === undefined || parsed <= 0n) return DEFAULT_PER_MARKET_ATOMIC;
+  return parsed;
 }
 
 /**
  * Resolve the effective per-market cap from a subscription value.
+ *
+ * Parses the input as exact 7-decimal USDC (rejecting exponent notation and
+ * more than 7 fractional digits) and falls back to `DEFAULT_PER_MARKET_USDC`
+ * when invalid or non-positive.
  */
 export function resolvePerMarketCap(raw: unknown): number {
-  const parsed = parseAmount(raw);
-  if (parsed === undefined || parsed <= 0) return DEFAULT_PER_MARKET_USDC;
-  return parsed;
+  return atomicToUsdcNumber(resolvePerMarketCapAtomic(raw));
 }
 
 /**
  * Parse the `side` and `amount` query params into a safe prefill.
  *
  * - Invalid side values are dropped.
- * - Invalid or non-positive amounts are dropped.
- * - Amounts are clamped to the per-market cap.
- * - Amounts below the minimum stake are dropped.
+ * - Amounts are parsed as exact 7-decimal USDC (rejecting exponent notation
+ *   and more than 7 fractional digits); invalid or non-positive amounts are dropped.
+ * - Amounts are clamped against the per-market cap in atomic units.
+ * - Amounts below the minimum stake (0.01 USDC) are dropped.
  */
 export function parseMirrorPrefill(
   input: MirrorPrefillInput,
@@ -83,12 +119,12 @@ export function parseMirrorPrefill(
   const side = normalizeSide(input.side);
   if (side) result.side = side;
 
-  const cap = resolvePerMarketCap(perMarketCap);
-  const amount = parseAmount(input.amount);
-  if (amount !== undefined && Number.isFinite(amount) && amount > 0) {
-    const clamped = Math.min(amount, cap);
-    if (clamped >= MIN_AMOUNT_USDC) {
-      result.amount = Math.round(clamped * 100) / 100;
+  const capAtomic = resolvePerMarketCapAtomic(perMarketCap);
+  const amountAtomic = parseUsdcAtomicAmount(input.amount);
+  if (amountAtomic !== undefined && amountAtomic > 0n) {
+    const clampedAtomic = amountAtomic < capAtomic ? amountAtomic : capAtomic;
+    if (clampedAtomic >= MIN_AMOUNT_ATOMIC) {
+      result.amount = atomicToUsdcNumber(clampedAtomic);
     }
   }
 

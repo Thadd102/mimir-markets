@@ -4,15 +4,23 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  AGENT_BALANCE_CACHE_TTL_MS,
+  AGENT_BALANCE_MAX_AGE_MS,
+  DEFAULT_HEALTH_PROBE_DEADLINE_MS,
   DEFAULT_THRESHOLDS,
   MIN_SAMPLES,
   MONITORED_WORKERS,
+  PROBE_TIMED_OUT,
+  createAgentBalanceCache,
   decodeHeartbeat,
   encodeHeartbeat,
   evaluateHealth,
   failureRatio,
   healthHttpStatus,
+  healthProbeDeadlineMs,
   heartbeatKey,
+  isProbeTimedOut,
+  probeWithDeadline,
   worstSeverity,
   type HealthSnapshot,
 } from "../../lib/ops/health";
@@ -340,6 +348,261 @@ test("agent balance escalates warn then critical", () => {
 });
 
 test("agent balance metrics are included in the report", () => {
-  const report = evaluateHealth(healthy({ agentBalancesUsdc: { oracle: 5.5 } }), NOW);
+  const report = evaluateHealth(
+    healthy({ agentBalancesUsdc: { oracle: 5.5 }, agentBalanceAgesSec: { oracle: 12 } }),
+    NOW,
+  );
   assert.equal(report.measurements.agentBalancesUsdc.oracle, 5.5);
+  assert.equal(report.measurements.agentBalanceAgesSec.oracle, 12);
+});
+
+test("agentBalanceAgesSec defaults to empty object when omitted for backwards compatibility", () => {
+  const report = evaluateHealth(healthy(), NOW);
+  assert.deepEqual(report.measurements.agentBalanceAgesSec, {});
+});
+
+// ── Agent balance cache ───────────────────────────────────────────────────────
+
+test("agent balance cache serves fresh hits without re-fetching and tracks ageSec", async () => {
+  const cache = createAgentBalanceCache({ ttlMs: 30_000, maxAgeMs: 300_000 });
+  let calls = 0;
+  const fetcher = async () => {
+    calls += 1;
+    return 42.5;
+  };
+
+  const first = await cache.get("oracle:GABC", fetcher, NOW);
+  assert.deepEqual(first, { balance: 42.5, ageSec: 0 });
+  assert.equal(calls, 1);
+
+  const second = await cache.get("oracle:GABC", fetcher, NOW + 15_000);
+  assert.deepEqual(second, { balance: 42.5, ageSec: 15 });
+  assert.equal(calls, 1);
+
+  // At or past ttlMs, the cache refreshes and resets ageSec to 0.
+  const third = await cache.get("oracle:GABC", async () => {
+    calls += 1;
+    return 40;
+  }, NOW + 30_000);
+  assert.deepEqual(third, { balance: 40, ageSec: 0 });
+  assert.equal(calls, 2);
+});
+
+test("agent balance cache deduplicates concurrent in-flight fetches", async () => {
+  const cache = createAgentBalanceCache({ ttlMs: 30_000, maxAgeMs: 300_000 });
+  let calls = 0;
+  let resolveFetch!: (value: number) => void;
+  const fetcher = () => {
+    calls += 1;
+    return new Promise<number>((resolve) => {
+      resolveFetch = resolve;
+    });
+  };
+
+  const p1 = cache.get("oracle:GABC", fetcher, NOW);
+  const p2 = cache.get("oracle:GABC", fetcher, NOW);
+  resolveFetch(99);
+  const [r1, r2] = await Promise.all([p1, p2]);
+
+  assert.equal(calls, 1);
+  assert.deepEqual(r1, { balance: 99, ageSec: 0 });
+  assert.deepEqual(r2, { balance: 99, ageSec: 0 });
+});
+
+test("agent balance cache serves stale value within maxAgeMs on refresh failure, then falls back to null", async () => {
+  const cache = createAgentBalanceCache({
+    ttlMs: AGENT_BALANCE_CACHE_TTL_MS,
+    maxAgeMs: AGENT_BALANCE_MAX_AGE_MS,
+  });
+
+  const initial = await cache.get("oracle:GABC", async () => 25, NOW);
+  assert.deepEqual(initial, { balance: 25, ageSec: 0 });
+
+  const failingFetcher = async () => {
+    throw new Error("horizon timeout");
+  };
+
+  // Past TTL (30s) but within maxAgeMs (300s): stale value is served with visible age.
+  const stale = await cache.get("oracle:GABC", failingFetcher, NOW + 120_000);
+  assert.deepEqual(stale, { balance: 25, ageSec: 120 });
+
+  // At exact maxAgeMs boundary: still within bound.
+  const atBound = await cache.get("oracle:GABC", failingFetcher, NOW + AGENT_BALANCE_MAX_AGE_MS);
+  assert.deepEqual(atBound, { balance: 25, ageSec: 300 });
+
+  // Beyond maxAgeMs: falls back to null while keeping ageSec visible.
+  const expired = await cache.get(
+    "oracle:GABC",
+    failingFetcher,
+    NOW + AGENT_BALANCE_MAX_AGE_MS + 1_000,
+  );
+  assert.deepEqual(expired, { balance: null, ageSec: 301 });
+
+  // Feeding the expired result into evaluateHealth raises critical alarm and keeps age visible.
+  const report = evaluateHealth(
+    healthy({
+      agentBalancesUsdc: { oracle: expired.balance },
+      agentBalanceAgesSec: { oracle: expired.ageSec },
+    }),
+    NOW,
+  );
+  assert.equal(report.status, "critical");
+  assert.deepEqual(report.alarms.map((a) => a.id), ["agent.oracle.untrusted"]);
+  assert.equal(report.measurements.agentBalanceAgesSec.oracle, 301);
+});
+
+test("agent balance cache returns null balance and null age when initial fetch fails", async () => {
+  const cache = createAgentBalanceCache();
+  const result = await cache.get(
+    "oracle:GABC",
+    async () => {
+      throw new Error("horizon unreachable");
+    },
+    NOW,
+  );
+  assert.deepEqual(result, { balance: null, ageSec: null });
+});
+
+// ── Probe deadline degradation ────────────────────────────────────────────────
+
+test("a healthy report lists no timed-out probes", () => {
+  const report = evaluateHealth(healthy(), NOW);
+  assert.deepEqual(report.timedOutProbes, []);
+});
+
+test("a timed-out database probe is degraded, not missing or healthy", () => {
+  // A hung database read must not page as five dead workers and an index that
+  // never synced (missing), and must not read green either (healthy).
+  const report = evaluateHealth(
+    healthy({ workers: [], indexLastSyncAgeSec: null, timedOutProbes: ["database"] }),
+    NOW,
+  );
+  assert.equal(report.status, "warn");
+  assert.deepEqual(report.alarms.map((a) => a.id), ["probe.database.deadline"]);
+  assert.equal(healthHttpStatus(report.status), 200);
+});
+
+test("a timed-out failure-window probe suppresses rate alarms instead of reading green", () => {
+  const allFailing = { attempts: 100, failures: 100 };
+  const report = evaluateHealth(
+    healthy({
+      rpc: allFailing,
+      facilitator: allFailing,
+      sources: allFailing,
+      timedOutProbes: ["failure-window"],
+    }),
+    NOW,
+  );
+  assert.equal(report.status, "warn");
+  assert.deepEqual(report.alarms.map((a) => a.id), ["probe.failure-window.deadline"]);
+  assert.deepEqual(report.timedOutProbes, ["failure-window"]);
+});
+
+test("a timed-out balance probe is degraded rather than untrusted critical", () => {
+  // Missing balance rows page as "agent has no trustline"; a slow Horizon read
+  // is a different incident and must not borrow that alarm.
+  const report = evaluateHealth(
+    healthy({ agentBalancesUsdc: undefined, timedOutProbes: ["balance"] }),
+    NOW,
+  );
+  assert.equal(report.status, "warn");
+  assert.deepEqual(report.alarms.map((a) => a.id), ["probe.balance.deadline"]);
+});
+
+test("every probe group timing out still reports warn with one degraded alarm each", () => {
+  const report = evaluateHealth(
+    healthy({
+      workers: [],
+      indexLastSyncAgeSec: null,
+      rpc: { attempts: 0, failures: 0 },
+      facilitator: { attempts: 0, failures: 0 },
+      sources: { attempts: 0, failures: 0 },
+      agentBalancesUsdc: undefined,
+      timedOutProbes: ["database", "failure-window", "balance"],
+    }),
+    NOW,
+  );
+  assert.equal(report.status, "warn");
+  assert.deepEqual(report.alarms.map((a) => a.id), [
+    "probe.database.deadline",
+    "probe.failure-window.deadline",
+    "probe.balance.deadline",
+  ]);
+  assert.equal(healthHttpStatus(report.status), 200);
+});
+
+test("a listed probe group is reported once even if listed twice", () => {
+  const report = evaluateHealth(
+    healthy({ agentBalancesUsdc: undefined, timedOutProbes: ["balance", "balance"] }),
+    NOW,
+  );
+  assert.deepEqual(report.alarms.map((a) => a.id), ["probe.balance.deadline"]);
+});
+
+// ── Health probe deadline ─────────────────────────────────────────────────────
+
+test("the health probe deadline defaults to 2.5 seconds", () => {
+  // Long enough for a healthy read, short enough that a hung dependency cannot
+  // stall the health response past what a load balancer will wait for.
+  assert.equal(DEFAULT_HEALTH_PROBE_DEADLINE_MS, 2_500);
+  assert.equal(healthProbeDeadlineMs({}), DEFAULT_HEALTH_PROBE_DEADLINE_MS);
+});
+
+test("a positive HEALTH_PROBE_DEADLINE_MS override is honored", () => {
+  assert.equal(healthProbeDeadlineMs({ HEALTH_PROBE_DEADLINE_MS: "7000" }), 7_000);
+});
+
+test("an unparsable or non-positive deadline override falls back to the default", () => {
+  // The health endpoint must answer even when its configuration is bad.
+  for (const raw of ["", "abc", "0", "-5", "NaN"]) {
+    assert.equal(
+      healthProbeDeadlineMs({ HEALTH_PROBE_DEADLINE_MS: raw }),
+      DEFAULT_HEALTH_PROBE_DEADLINE_MS,
+      `override "${raw}" must not change the deadline`,
+    );
+  }
+});
+
+test("a probe that settles inside the deadline keeps its value", async () => {
+  const outcome = await probeWithDeadline(Promise.resolve({ count: 3 }), 50);
+  assert.deepEqual(outcome, { count: 3 });
+  assert.equal(isProbeTimedOut(outcome), false);
+});
+
+test("a probe that outlasts the deadline resolves with the timeout sentinel", async () => {
+  const hung = new Promise<never>(() => {});
+  const outcome = await probeWithDeadline(hung, 5);
+  assert.equal(isProbeTimedOut(outcome), true);
+  assert.equal(outcome === (PROBE_TIMED_OUT as unknown), true);
+});
+
+test("a probe deadline does not swallow the probe's own failure", async () => {
+  // The caller decides which failures are nulls and which are alarms; wrapping
+  // must not turn a rejected read into a healthy-looking resolution.
+  await assert.rejects(
+    probeWithDeadline(Promise.reject(new Error("probe exploded")), 50),
+    /probe exploded/,
+  );
+});
+
+test("the health route bounds every probe group with the deadline and reports degradation", () => {
+  // Source-level guard for the route wiring: importing the route module in a
+  // node test also pulls the database layer, so the wiring contract is pinned
+  // the same way this file already pins heartbeat writers.
+  const route = readFileSync(path.join(ROOT, "app/api/health/route.ts"), "utf8");
+
+  assert.ok(route.includes("healthProbeDeadlineMs("), "the route must derive its deadline from HEALTH_PROBE_DEADLINE_MS");
+  const wrapped = route.match(/probeWithDeadline\(/g)?.length ?? 0;
+  assert.equal(wrapped, 3, "database, failure-window and balance probe groups must each be bounded");
+  assert.ok(route.includes('timedOutProbes.push("database")'));
+  assert.ok(route.includes('timedOutProbes.push("failure-window")'));
+  assert.ok(route.includes('timedOutProbes.push("balance")'));
+  assert.ok(
+    route.includes("timedOutProbes.length > 0 ? { timedOutProbes } : {}"),
+    "a snapshot with a timed-out group must carry timedOutProbes into the evaluator",
+  );
+  assert.ok(
+    route.includes('id: "db.claims_unreadable"') && route.includes("if (!dbTimedOut && backlog === null)"),
+    "a deadline miss must not be misreported as an unreadable claims table",
+  );
 });

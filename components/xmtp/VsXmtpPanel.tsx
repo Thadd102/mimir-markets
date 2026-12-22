@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import Link from "next/link";
+import { Link } from "@/i18n/navigation";
 import type { VSData } from "@/lib/contract";
 import { useWallet } from "@/lib/wallet";
 import { useXmtp } from "@/lib/xmtp/XmtpProvider";
@@ -14,7 +14,7 @@ import {
   shouldShowXmtpPeerUnreachableChatPreview,
 } from "@/lib/xmtp/vs-chat-eligibility";
 import { shortenAddress } from "@/lib/constants";
-import { Button, Input } from "@/components/ui";
+import { Button, ConfirmDialog, Input } from "@/components/ui";
 import VsXmtpChatPreviewShell from "@/components/xmtp/VsXmtpChatPreviewShell";
 import XmtpFailureNotice from "@/components/xmtp/XmtpFailureNotice";
 import {
@@ -77,6 +77,7 @@ export type VsXmtpPanelProps = { vs: VSData; embedded?: boolean };
 export default function VsXmtpPanel({ vs, embedded = false }: VsXmtpPanelProps) {
   const locale = useLocale();
   const t = useTranslations("xmtpVs");
+  const tc = useTranslations("common");
   const panelTitle = useMemo(() => {
     const v = t("title");
     if (typeof v === "string" && v.startsWith("xmtpVs.")) {
@@ -110,6 +111,7 @@ export default function VsXmtpPanel({ vs, embedded = false }: VsXmtpPanelProps) 
     () => new Set()
   );
   const [isThreadRetrying, setIsThreadRetrying] = useState(false);
+  const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
 
   const peerAddress = useMemo(
     () => getVsXmtpPeerAddress(vs, address),
@@ -349,13 +351,15 @@ export default function VsXmtpPanel({ vs, embedded = false }: VsXmtpPanelProps) 
     }
   }, [dm, draft, clearThreadError, address, peerAddress]);
 
+  const requestClearMyMessages = useCallback(() => {
+    if (hasMyVisibleToClear) setIsClearConfirmOpen(true);
+  }, [hasMyVisibleToClear]);
+
   const handleClearMyMessages = useCallback(() => {
+    setIsClearConfirmOpen(false);
     const myInbox = client?.inboxId;
     if (!myInbox || !peerAddress) return;
     if (!hasMyVisibleToClear) return;
-    if (typeof window !== "undefined" && !window.confirm(t("clearMyMessagesConfirm"))) {
-      return;
-    }
     const idsFromThread = messages
       .filter((m) => m.senderInboxId === myInbox)
       .map((m) => normalizeXmtpMessageId(m.id))
@@ -378,7 +382,6 @@ export default function VsXmtpPanel({ vs, embedded = false }: VsXmtpPanelProps) 
     peerAddress,
     messages,
     hasMyVisibleToClear,
-    t,
   ]);
 
   const unavailableCopy = useMemo(() => {
@@ -531,7 +534,7 @@ export default function VsXmtpPanel({ vs, embedded = false }: VsXmtpPanelProps) 
                 size="sm"
                 fullWidth={false}
                 disabled={!hasMyVisibleToClear}
-                onClick={handleClearMyMessages}
+                onClick={requestClearMyMessages}
                 className="text-pv-muted hover:bg-pv-ink/[0.04] hover:text-pv-text disabled:opacity-40"
                 aria-label={t("clearMyMessagesAria")}
                 title={t("clearMyMessagesAria")}
@@ -864,6 +867,16 @@ export default function VsXmtpPanel({ vs, embedded = false }: VsXmtpPanelProps) 
         </>
       )}
       </div>
+      <ConfirmDialog
+        open={isClearConfirmOpen}
+        tone="danger"
+        title={t("clearMyMessagesConfirmTitle")}
+        description={t("clearMyMessagesConfirm")}
+        confirmLabel={t("clearMyMessagesConfirmAction")}
+        cancelLabel={tc("cancel")}
+        onConfirm={handleClearMyMessages}
+        onCancel={() => setIsClearConfirmOpen(false)}
+      />
     </div>
   );
 }

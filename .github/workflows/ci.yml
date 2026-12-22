@@ -34,6 +34,9 @@ jobs:
         # fallback) — that is the fail-closed signal, surfaced by the next step.
         continue-on-error: true
         env:
+          # Pull requests diff against the target branch: without --base the driver
+          # reads pull_request.base.sha from GITHUB_EVENT_PATH. `event.before` is
+          # push-only and can point at a previous PR head after a force push.
           BEFORE: ${{ github.event.before }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -96,6 +99,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - run: npm run check:terms
+      - run: npm run check:worker-env-docs
       - run: npm run check:toolchains
       - run: npm run check:schema-snapshot
       # Locale completeness and driver parity guards: run once, not per tier.
@@ -106,6 +110,8 @@ jobs:
         run: npm run check:locales:strict
       - if: matrix.tier == 'app'
         run: npm run check:driver-parity
+      - name: Check relative and alias import resolution
+        run: npm run check:imports
       - run: npm run typecheck
       # The published agent API contract must be what the live code serves. Fails
       # if docs/openapi-agent-v1.yaml or schemas/agent-api-v1.schema.json drift;
@@ -154,6 +160,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: check contract test modules and local module calls
+        run: node scripts/ci/check-contract-modules.mjs
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.toolchain }}
@@ -256,6 +264,8 @@ jobs:
       - name: Verify lockfile reproducibility
         run: git diff --exit-code package-lock.json
       - run: npm run check:terms
+      - name: Check relative and alias import resolution
+        run: npm run check:imports
       - run: npm run typecheck
       - run: npm run test:node
       - run: npm run smoke:browser

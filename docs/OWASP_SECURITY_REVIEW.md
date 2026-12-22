@@ -30,6 +30,15 @@ permissions policy headers. CSP retains `unsafe-inline` for Next.js hydration/st
 compatibility; removing it requires a nonce-based rendering migration and is tracked as
 hardening, not represented as an audit pass.
 
+As the first step of that migration, every response also carries a
+`Content-Security-Policy-Report-Only` header identical to the enforced policy except for
+`script-src 'self' 'sha256-…'`. The hash pins the inline theme bootstrap script
+(`lib/theme-bootstrap-script.js`) and is computed in both `lib/csp.ts` and
+`lib/csp-config.js`. Browsers report, but do not block, scripts outside that policy. The
+enforced `script-src` keeps `unsafe-inline` until nonces are wired, because the App
+Router's inline RSC scripts carry no nonce. Changing the bootstrap script also requires
+updating the pinned hash in `tests/node/security-headers.test.ts`.
+
 Production `npm audit --omit=dev` is clean after updating the lockfile and overriding the
 vulnerable transitive Axios line to 1.18.0. The local shell runs Node 20 while the
 application and XMTP require Node 22; CI/hosting must use Node 22 or newer as declared in

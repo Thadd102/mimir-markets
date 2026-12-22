@@ -48,7 +48,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "description": "Single-use value, consumed for the envelope's freshness window (300000 ms). A replay is refused as nonce_reused."
+      "description": "Single-use value, consumed for the envelope's freshness window (300000 ms). A replay is refused as nonce_reused. If the durable nonce store cannot record the nonce, the request fails closed with retryable 503 upstream_unavailable."
     },
     "signedAt": {
       "type": "integer",

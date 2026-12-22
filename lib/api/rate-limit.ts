@@ -112,6 +112,32 @@ export const LLM_PUBLIC_RULES: LimitRule[] = [
   { dimension: "route", limit: 10, windowMs: 60_000 },
 ];
 
+/**
+ * Stricter rules for public read requests that bypass the read-index cache
+ * (e.g. `?refresh=1`) and trigger live contract hydration.
+ */
+export const FORCE_REFRESH_PUBLIC_RULES: LimitRule[] = [
+  { dimension: "ip", limit: 10, windowMs: 60_000 },
+  { dimension: "route", limit: 30, windowMs: 60_000 },
+];
+
+/**
+ * Rules for the analytics ingestion route (POST /api/analytics/event).
+ *
+ * Analytics events are fired on user interactions (page views, clicks,
+ * confirmations) — a legitimate session generates at most a handful per minute.
+ * The IP cap stops a single client from flooding the ingest pipeline; the route
+ * cap keeps a burst from one IP from starving ingest for everyone else.
+ *
+ * Both caps are intentionally generous enough that normal instrumented browsing
+ * never trips them, while still providing a meaningful bound against runaway
+ * scripts or accidental loops.
+ */
+export const ANALYTICS_INGEST_RULES: LimitRule[] = [
+  { dimension: "ip", limit: 60, windowMs: 60_000 },
+  { dimension: "route", limit: 600, windowMs: 60_000 },
+];
+
 function keyFor(rule: LimitRule, keys: RateLimitKeys): string | null {
   const value =
     rule.dimension === "ip"

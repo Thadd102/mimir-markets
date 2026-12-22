@@ -37,6 +37,62 @@ export const SSE_MAX_DURATION_MS = 45_000;
 export const SSE_RETRY_MS = 2_000;
 
 /**
+ * Maximum concurrent VS event streams per client address (issue #1212).
+ * A detail page holds one stream; five leaves room for several open tabs
+ * while bounding the polling load a single client can pin on the server.
+ * Requests above the cap are refused with 429 `rate_limited`. The count is
+ * per server instance (in-memory), matching the serverless deployment:
+ * it bounds abuse per instance rather than acting as a global quota.
+ */
+export const SSE_MAX_STREAMS_PER_CLIENT = 5;
+
+/**
+ * Resolves the client address used for stream accounting. Behind the
+ * platform proxy the first `x-forwarded-for` entry is the client; direct
+ * deployments may set `x-real-ip`. Requests with neither share the
+ * "unknown" bucket, so header-less clients are still capped as a group.
+ */
+export function resolveClientAddress(headers: {
+  get(name: string): string | null;
+}): string {
+  const forwarded = headers.get("x-forwarded-for");
+  const first = forwarded?.split(",")[0]?.trim();
+  if (first) return first;
+  const realIp = headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  return "unknown";
+}
+
+/**
+ * Per-client concurrent-stream limiter. `tryAcquire` returns an idempotent
+ * release function, or null when the client is at the cap. Every close
+ * path must call release; calling it twice is a no-op.
+ */
+export class VsStreamLimiter {
+  private readonly active = new Map<string, number>();
+
+  constructor(private readonly cap: number = SSE_MAX_STREAMS_PER_CLIENT) {}
+
+  tryAcquire(client: string): (() => void) | null {
+    const count = this.active.get(client) ?? 0;
+    if (count >= this.cap) return null;
+    this.active.set(client, count + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const current = this.active.get(client) ?? 0;
+      if (current <= 1) this.active.delete(client);
+      else this.active.set(client, current - 1);
+    };
+  }
+
+  activeCount(client: string): number {
+    return this.active.get(client) ?? 0;
+  }
+}
+
+/**
  * Pure change-detection helper for VS index polling.
  *
  * Compares two snapshots of a claim's index state (updated_at timestamp and

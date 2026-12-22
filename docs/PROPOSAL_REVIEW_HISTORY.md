@@ -11,6 +11,23 @@ Every terminal review outcome is recorded with one of four decisions:
 - `superseded` — proposal was replaced by a newer proposal (`supersededByProposalId`).
 - `expired` — proposal passed its review deadline or signed request window without a decision.
 
+### Status and Default Reason-Code Mapping
+
+When no reason code is supplied, the decision uses the following stable default:
+
+| Decision | Default Reason Code |
+| --- | --- |
+| `accepted` | `REVIEW_APPROVED` |
+| `rejected` | `REVIEW_REJECTED` |
+| `superseded` | `SUPERSEDED_BY_NEWER_PROPOSAL` |
+| `expired` | `REVIEW_DEADLINE_EXPIRED` |
+
+Review statuses map to decisions as follows: `approved` becomes `accepted`;
+`rejected` and `dependency_failed` become `rejected`; `stale` becomes
+`expired`; and `cancelled` becomes `superseded` only when a
+`supersededByProposalId` is supplied, otherwise it becomes `rejected`.
+Non-terminal statuses and unrecognized values do not produce a decision.
+
 ## Stable Reason Codes
 
 | Reason Code | Typical Decision | Description |

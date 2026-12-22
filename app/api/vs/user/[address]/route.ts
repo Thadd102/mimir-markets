@@ -4,6 +4,9 @@ import {
   parseAddressParam,
 } from "@/lib/server/api-validation";
 import { apiError } from "@/lib/api/errors";
+import { clientIpFrom } from "@/lib/api/origin";
+import { authorizeRequest } from "@/lib/api/policy";
+import { FORCE_REFRESH_PUBLIC_RULES } from "@/lib/api/rate-limit";
 import { getUserVsSnapshot } from "@/lib/server/vs-index";
 import { VS_CACHE_HEADERS } from "@/lib/server/vs-cache";
 
@@ -14,6 +17,26 @@ export async function GET(
   { params }: { params: Promise<{ address: string }> }
 ) {
   try {
+    const refreshValue = new URL(request.url).searchParams.get("refresh");
+    const forceRefresh = refreshValue === "1";
+
+    const gate = await authorizeRequest(
+      "public_read",
+      {
+        route: forceRefresh
+          ? "/api/vs/user/[address]?refresh=1"
+          : "/api/vs/user/[address]",
+        ip: clientIpFrom(request.headers),
+      },
+      forceRefresh ? FORCE_REFRESH_PUBLIC_RULES : undefined,
+    );
+    if (!gate.allowed && gate.error) {
+      return NextResponse.json(gate.error.body, {
+        status: gate.error.status,
+        headers: gate.error.headers,
+      });
+    }
+
     const { address: rawAddress } = await params;
     const address = parseAddressParam(rawAddress);
     if (!address) {
@@ -21,14 +44,13 @@ export async function GET(
       return NextResponse.json(err.body, { status: err.status, headers: err.headers });
     }
 
-    const refreshValue = new URL(request.url).searchParams.get("refresh");
     if (refreshValue && refreshValue !== "1") {
       const err = apiError("invalid_request", "refresh must be 1 when provided", { field: "refresh" });
       return NextResponse.json(err.body, { status: err.status, headers: err.headers });
     }
 
     const { items, cache } = await getUserVsSnapshot(address, {
-      forceRefresh: refreshValue === "1",
+      forceRefresh,
     });
 
     return NextResponse.json(

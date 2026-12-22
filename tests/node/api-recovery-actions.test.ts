@@ -7,21 +7,22 @@ import { validateAgainstSchema } from "../../lib/ops/json-schema-subset";
 import { runWithTrace } from "../../lib/ops/trace";
 import { MimirAgentClient, MimirAgentError, type MimirAgentErrorOptions } from "../../sdk/agents";
 
-// Pin the pre-change wire contract independently of the live catalogue.
+// Pin the wire contract independently of the live catalogue.
 const LEGACY: Record<ApiErrorCode, [number, boolean, number?]> = {
   invalid_request: [400, false], invalid_signature: [400, false],
   unsupported_version: [400, false], payload_too_large: [413, false],
   idempotency_conflict: [409, false], invalid_cursor: [400, false], unauthenticated: [401, false],
   nonce_reused: [401, false], request_expired: [401, true, 0],
+  clock_skew: [401, true, 0],
   forbidden: [403, false], capability_missing: [403, false],
   agent_revoked: [403, false], agent_paused: [403, true, 300],
-  not_found: [404, false], conflict: [409, false],
+  not_found: [404, false], conflict: [409, false], precondition_failed: [412, true, 0],
   rate_limited: [429, true, 60], budget_exhausted: [429, true, 3600],
   upstream_unavailable: [503, true, 30], internal_error: [500, true, 5],
 };
 
 const ACTIONS: Partial<Record<ApiErrorCode, ApiRecoveryAction>> = {
-  request_expired: "refresh_request", invalid_signature: "reconnect_wallet",
+  request_expired: "refresh_request", clock_skew: "refresh_request", invalid_signature: "reconnect_wallet",
   agent_paused: "retry_later", rate_limited: "retry_later",
   budget_exhausted: "retry_later", upstream_unavailable: "retry_later",
   internal_error: "retry_later",
@@ -77,11 +78,16 @@ test("all existing codes retain their previous status, retryability, delay, head
   }
 });
 
-test("expired requests advise a fresh request at zero delay; invalid signatures remain nonretryable", () => {
+test("expired or clock-skewed requests advise a fresh request at zero delay; invalid signatures remain nonretryable", () => {
   const expired = apiError("request_expired", "Request expired");
   assert.equal(expired.body.error.recoveryAction, "refresh_request");
   assert.equal(expired.body.error.retryAfterSeconds, 0);
   assert.deepEqual(expired.headers, {});
+  const skewed = apiError("clock_skew", "Request timestamp is in the future");
+  assert.equal(skewed.body.error.recoveryAction, "refresh_request");
+  assert.equal(skewed.body.error.retryable, true);
+  assert.equal(skewed.body.error.retryAfterSeconds, 0);
+  assert.deepEqual(skewed.headers, {});
   const signature = apiError("invalid_signature", "Signature invalid");
   assert.equal(signature.body.error.recoveryAction, "reconnect_wallet");
   assert.equal(signature.body.error.retryable, false);

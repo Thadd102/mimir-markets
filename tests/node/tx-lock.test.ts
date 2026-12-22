@@ -230,8 +230,10 @@ test("acquire and release: writes lock entry to localStorage and removes it on r
     assert.ok(entry, "lock entry should be stored in localStorage");
     assert.equal(entry.scope, wallet.toLowerCase());
     assert.equal(entry.ts, INITIAL_NOW_MS);
-    assert.equal(typeof entry.tabId, "string");
-    assert.ok(entry.tabId.length > 0);
+    assert.match(
+      entry.tabId,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
 
     release();
     assert.equal(env.storage.getItem(key), null, "lock entry should be cleared on release");

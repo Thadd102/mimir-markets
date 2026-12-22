@@ -18,6 +18,8 @@
  * rebuilding from chain events reproduces identical scores.
  */
 
+import { USDC_DECIMALS, USDC_UNIT, unitsToUsdc } from "@/lib/usdc";
+
 export type Outcome = "win" | "loss" | "refund" | "pending";
 
 export interface ScoredPosition {
@@ -26,6 +28,8 @@ export interface ScoredPosition {
   outcome: Outcome;
   /** Stake in display USDC. */
   stakeUsdc: number;
+  /** Stake in atomic USDC units (7 decimals). Authoritative when provided. */
+  stakeUnits?: bigint;
   /** When the claim resolved, epoch ms. Absent while pending. */
   resolvedAt?: number;
   /** When the actor took the position, epoch ms. */
@@ -174,10 +178,27 @@ export function underdogFactor(sideShareBpsAtEntry: number | undefined): number 
   return 1 + (5_000 - Math.min(clamped, 5_000)) / 5_000;
 }
 
+function toAtomicUsdc(value: number | bigint, label: string): bigint {
+  if (typeof value === "bigint") {
+    if (value < 0n) throw new RangeError(`${label} must be non-negative`);
+    return value;
+  }
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${label} must be a non-negative finite number`);
+  }
+  const [whole, fraction = ""] = value.toFixed(USDC_DECIMALS).split(".");
+  return (
+    BigInt(whole) * USDC_UNIT +
+    BigInt(fraction.padEnd(USDC_DECIMALS, "0").slice(0, USDC_DECIMALS))
+  );
+}
+
 export function scorePosition(position: ScoredPosition): ConvictionFactors {
   const correctness =
     position.outcome === "win" ? 1 : position.outcome === "loss" ? -1 : 0;
-  const stake = stakeFactor(position.stakeUsdc);
+  const stakeUsdc =
+    position.stakeUnits !== undefined ? unitsToUsdc(position.stakeUnits) : position.stakeUsdc;
+  const stake = stakeFactor(stakeUsdc);
   const time = timeFactor(position);
   const underdog = underdogFactor(position.sideShareBpsAtEntry);
   return {
@@ -196,8 +217,14 @@ export interface ConvictionStats {
   positionsScored: number;
   /** Positions that contributed nothing: refunds and pending. */
   positionsIgnored: number;
-  /** Realised profit and loss in display USDC, reported alongside but never mixed in. */
+  /** Exact realised profit and loss in atomic USDC units (7 decimals). */
+  realizedPnlUnits: bigint;
+  /** Realised profit and loss in display USDC, converted from realizedPnlUnits at the edge. */
   realizedPnlUsdc: number;
+  /** Exact settled volume (sum of decisive stakes) in atomic USDC units (7 decimals). */
+  volumeUnits: bigint;
+  /** Settled volume in display USDC, converted from volumeUnits at the edge. */
+  volumeUsdc: number;
   /** Positions taken while the actor's side was the minority. */
   earlyUnderdogCount: number;
 }
@@ -205,18 +232,20 @@ export interface ConvictionStats {
 /**
  * Aggregate conviction for one actor.
  *
- * Realised PnL is reported next to the score, never folded into it: one is a
- * money number and the other is a ranking weight, and combining them would make
- * a large wallet look like a better forecaster.
+ * Realised PnL and settled volume are accumulated in exact bigint atomic USDC
+ * units and converted to display USDC only at the edge. Neither is folded into
+ * the conviction score: one is a money number and the other is a ranking weight,
+ * and combining them would make a large wallet look like a better forecaster.
  */
 export function computeConviction(
   positions: ScoredPosition[],
-  payouts: Map<number, number> = new Map(),
+  payouts: ReadonlyMap<number, number | bigint> = new Map(),
 ): ConvictionStats {
   let score = 0;
   let scored = 0;
   let ignored = 0;
-  let pnl = 0;
+  let pnlUnits = 0n;
+  let volumeUnits = 0n;
   let earlyUnderdog = 0;
 
   for (const position of positions) {
@@ -230,11 +259,26 @@ export function computeConviction(
     }
 
     if (position.outcome === "win") {
-      pnl += (payouts.get(position.claimId) ?? position.stakeUsdc) - position.stakeUsdc;
+      const stakeUnits = toAtomicUsdc(
+        position.stakeUnits ?? position.stakeUsdc,
+        `stake for claim ${position.claimId}`,
+      );
+      const rawPayout = payouts.get(position.claimId);
+      const payoutUnits =
+        rawPayout !== undefined
+          ? toAtomicUsdc(rawPayout, `payout for claim ${position.claimId}`)
+          : stakeUnits;
+      pnlUnits += payoutUnits - stakeUnits;
+      volumeUnits += stakeUnits;
     } else if (position.outcome === "loss") {
-      pnl -= position.stakeUsdc;
+      const stakeUnits = toAtomicUsdc(
+        position.stakeUnits ?? position.stakeUsdc,
+        `stake for claim ${position.claimId}`,
+      );
+      pnlUnits -= stakeUnits;
+      volumeUnits += stakeUnits;
     }
-    // A refund returns the stake, so it moves PnL by zero.
+    // A refund returns the stake, so it moves PnL and decisive volume by zero.
   }
 
   return {
@@ -242,7 +286,10 @@ export function computeConviction(
     score: Math.round(score * 1e6) / 1e6,
     positionsScored: scored,
     positionsIgnored: ignored,
-    realizedPnlUsdc: Math.round(pnl * 1e6) / 1e6,
+    realizedPnlUnits: pnlUnits,
+    realizedPnlUsdc: unitsToUsdc(pnlUnits),
+    volumeUnits,
+    volumeUsdc: unitsToUsdc(volumeUnits),
     earlyUnderdogCount: earlyUnderdog,
   };
 }
